@@ -14,7 +14,7 @@ path = "src/main.rs"
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 egui = "0.29"
 egui_glow = "0.29"
-glow = "0.14"
+glow = "0.18"
 
 # Native libmpv dynamic loading (zero link-time .lib requirement, bundles libmpv-2.dll in portable zip)
 libloading = "0.8"
