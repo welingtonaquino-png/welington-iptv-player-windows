@@ -2,7 +2,7 @@ use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const APP_VERSION_CODE: i32 = 100;
+pub const APP_VERSION_CODE: i32 = 110;
 pub const GITHUB_REPO: &str = "welingtonaquino-png/welington-iptv-player-windows";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -65,17 +65,9 @@ impl XtreamClient {
         }
 
         let url = creds.api_url(None, "");
-        let resp = self
-            .http
-            .get(&url)
-            .send()
-            .map_err(|e| format!("Erro de conexão com o servidor: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Servidor respondeu HTTP {}", resp.status()));
-        }
-        let val: Value = resp
-            .json()
-            .map_err(|e| format!("Resposta inválida do servidor Xtream: {e}"))?;
+        let val = self
+            .get_json(&url)
+            .map_err(|e| format!("Erro de conexão/resposta do servidor Xtream: {e}"))?;
 
         let user_info = val
             .get("user_info")
@@ -350,77 +342,7 @@ impl XtreamClient {
 
         let url = creds.api_url(Some("get_series_info"), &format!("&series_id={}", item.stream_id));
         let val = self.get_json(&url)?;
-        let mut info = SeriesInfo {
-            series_id: item.stream_id.clone(),
-            name: item.name.clone(),
-            cover_url: item.icon_url.clone(),
-            rating: item.rating.clone(),
-            ..Default::default()
-        };
-
-        if let Some(meta) = val.get("info") {
-            info.plot = json_to_str(meta.get("plot"));
-            info.cast = json_to_str(meta.get("cast"));
-            info.director = json_to_str(meta.get("director"));
-            info.genre = json_to_str(meta.get("genre"));
-            info.release_date = json_to_str(meta.get("releaseDate"));
-            let r = json_to_str(meta.get("rating"));
-            if !r.is_empty() {
-                info.rating = r;
-            }
-            let cover = json_to_str(meta.get("cover"));
-            if !cover.is_empty() {
-                info.cover_url = cover;
-            }
-            if let Some(bd) = meta
-                .get("backdrop_path")
-                .and_then(|b| b.as_array())
-                .and_then(|a| a.first())
-                .and_then(|v| v.as_str())
-            {
-                info.backdrop_url = bd.to_string();
-            }
-        }
-
-        let mut episodes = Vec::new();
-        if let Some(eps_obj) = val.get("episodes").and_then(|e| e.as_object()) {
-            for (season_key, list_val) in eps_obj {
-                let season_num = season_key.parse::<i32>().unwrap_or(1);
-                if let Some(arr) = list_val.as_array() {
-                    for ep in arr {
-                        let id = json_to_str(ep.get("id"));
-                        if id.is_empty() {
-                            continue;
-                        }
-                        let ep_num = json_to_i64(ep.get("episode_num")) as i32;
-                        let title = json_to_str(ep.get("title"));
-                        let ext = json_to_str(ep.get("container_extension"));
-                        let ep_info = ep.get("info");
-                        episodes.push(Episode {
-                            id,
-                            season: season_num,
-                            episode_num: ep_num.max(1),
-                            title: if title.is_empty() {
-                                format!("Episódio {}", ep_num.max(1))
-                            } else {
-                                title
-                            },
-                            plot: ep_info.map(|i| json_to_str(i.get("plot"))).unwrap_or_default(),
-                            duration: ep_info
-                                .map(|i| json_to_str(i.get("duration")))
-                                .unwrap_or_default(),
-                            container_extension: if ext.is_empty() { "mp4".to_string() } else { ext },
-                            thumb_url: ep_info
-                                .map(|i| json_to_str(i.get("movie_image")))
-                                .unwrap_or_default(),
-                        });
-                    }
-                }
-            }
-        }
-        episodes.sort_by_key(|e| (e.season, e.episode_num));
-        info.episodes = episodes;
-        Ok(info)
+        Ok(parse_series_info_value(&val, item))
     }
 
     pub fn fetch_short_epg(&mut self, creds: &Credentials, stream_id: &str) -> Option<EpgNowNext> {
@@ -486,9 +408,133 @@ impl XtreamClient {
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
-        resp.json::<Value>()
-            .map_err(|e| format!("JSON inválido: {e}"))
+        let text = resp
+            .text()
+            .map_err(|e| format!("Erro ao ler resposta: {e}"))?;
+        parse_lenient_json(&text)
     }
+}
+
+/// Lenient JSON parser that strips UTF-8 BOMs and any PHP notice/whitespace preceding `{` or `[`.
+pub fn parse_lenient_json(raw: &str) -> Result<Value, String> {
+    let clean = raw.trim().trim_start_matches('\u{feff}').trim();
+    if let Ok(v) = serde_json::from_str::<Value>(clean) {
+        return Ok(v);
+    }
+    if let Some(pos) = clean.find(['{', '[']) {
+        if let Ok(v) = serde_json::from_str::<Value>(&clean[pos..]) {
+            return Ok(v);
+        }
+    }
+    Err("JSON inválido retornado pelo servidor IPTV.".to_string())
+}
+
+/// Parses Xtream `get_series_info` payloads where `episodes` may be either an Object
+/// (`{"1": [...], "Season 2": [...]}`) or an Array (`[[...], [...]]`), and `info` may be `{}` or `[]`.
+pub fn parse_series_info_value(val: &Value, item: &StreamItem) -> SeriesInfo {
+    let mut info = SeriesInfo {
+        series_id: item.stream_id.clone(),
+        name: item.name.clone(),
+        cover_url: item.icon_url.clone(),
+        rating: item.rating.clone(),
+        ..Default::default()
+    };
+
+    if let Some(meta) = val.get("info").and_then(|v| v.as_object()) {
+        info.plot = json_to_str(meta.get("plot").or_else(|| meta.get("description")));
+        info.cast = json_to_str(meta.get("cast"));
+        info.director = json_to_str(meta.get("director"));
+        info.genre = json_to_str(meta.get("genre"));
+        info.release_date = json_to_str(
+            meta.get("releaseDate")
+                .or_else(|| meta.get("release_date"))
+                .or_else(|| meta.get("releasedate")),
+        );
+        let r = json_to_str(meta.get("rating"));
+        if !r.is_empty() {
+            info.rating = r;
+        }
+        let cover = json_to_str(meta.get("cover"));
+        if !cover.is_empty() {
+            info.cover_url = cover;
+        }
+        if let Some(bd_val) = meta.get("backdrop_path") {
+            if let Some(s) = bd_val.as_str() {
+                info.backdrop_url = s.trim().to_string();
+            } else if let Some(s) = bd_val.as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
+                info.backdrop_url = s.trim().to_string();
+            }
+        }
+    }
+
+    let mut episodes = Vec::new();
+    let parse_ep_list = |arr: &[Value], fallback_season: i32, out: &mut Vec<Episode>| {
+        for (idx, ep) in arr.iter().enumerate() {
+            let id = json_to_str(ep.get("id"));
+            if id.is_empty() {
+                continue;
+            }
+            let ep_season = json_to_i64(ep.get("season")) as i32;
+            let season = if ep_season > 0 { ep_season } else { fallback_season };
+            let ep_num_raw = json_to_i64(ep.get("episode_num")) as i32;
+            let ep_num = if ep_num_raw > 0 { ep_num_raw } else { (idx + 1) as i32 };
+            let title = json_to_str(ep.get("title"));
+            let ext = json_to_str(ep.get("container_extension"));
+            let ep_info = ep.get("info").and_then(|i| i.as_object());
+            out.push(Episode {
+                id,
+                season: season.max(1),
+                episode_num: ep_num,
+                title: if title.is_empty() {
+                    format!("Episódio {ep_num}")
+                } else {
+                    title
+                },
+                plot: ep_info
+                    .map(|i| json_to_str(i.get("plot").or_else(|| i.get("overview"))))
+                    .unwrap_or_default(),
+                duration: ep_info
+                    .map(|i| json_to_str(i.get("duration")))
+                    .unwrap_or_default(),
+                container_extension: if ext.is_empty() { "mp4".to_string() } else { ext },
+                thumb_url: ep_info
+                    .map(|i| json_to_str(i.get("movie_image")))
+                    .unwrap_or_default(),
+            });
+        }
+    };
+
+    if let Some(eps_val) = val.get("episodes") {
+        if let Some(eps_obj) = eps_val.as_object() {
+            for (season_key, list_val) in eps_obj {
+                let digits: String = season_key.chars().filter(|c| c.is_ascii_digit()).collect();
+                let season_num = digits.parse::<i32>().unwrap_or(1).max(1);
+                if let Some(arr) = list_val.as_array() {
+                    parse_ep_list(arr, season_num, &mut episodes);
+                } else if let Some(sub_obj) = list_val.as_object() {
+                    let vals: Vec<Value> = sub_obj.values().cloned().collect();
+                    parse_ep_list(&vals, season_num, &mut episodes);
+                }
+            }
+        } else if let Some(eps_arr) = eps_val.as_array() {
+            // Some panels return episodes as [[ep1, ep2], [ep3]] or a flat [ep1, ep2]
+            if eps_arr.iter().all(|e| e.is_object()) {
+                parse_ep_list(eps_arr, 1, &mut episodes);
+            } else {
+                for (idx, entry) in eps_arr.iter().enumerate() {
+                    if let Some(inner) = entry.as_array() {
+                        parse_ep_list(inner, (idx + 1) as i32, &mut episodes);
+                    } else if entry.is_object() {
+                        parse_ep_list(std::slice::from_ref(entry), 1, &mut episodes);
+                    }
+                }
+            }
+        }
+    }
+
+    episodes.sort_by_key(|e| (e.season, e.episode_num));
+    info.episodes = episodes;
+    info
 }
 
 fn parse_xtream_epg_listings(val: &Value, default_archive: bool) -> Vec<EpgProgram> {

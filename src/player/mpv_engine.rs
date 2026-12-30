@@ -252,11 +252,41 @@ impl MpvEngine {
         apply_audio_norm_raw(&c.api, c.handle, settings.audio_norm);
         apply_vod_audio_raw(&c.api, c.handle, settings.vod_audio_mode, is_vod);
         apply_aspect_raw(&c.api, c.handle, settings.aspect_mode);
+        apply_video_eq_raw(&c.api, c.handle, settings);
 
         let alang = mpv_alang_value(&settings.preferred_audio_lang);
         set_prop(&c.api, c.handle, "alang", alang);
         let slang = mpv_slang_value(&settings.preferred_subtitle_lang);
         set_prop(&c.api, c.handle, "slang", slang);
+    }
+
+    pub fn apply_video_eq(&self, settings: &AppSettings) {
+        let guard = self.core.lock().unwrap();
+        if let Some(c) = guard.as_ref() {
+            apply_video_eq_raw(&c.api, c.handle, settings);
+        }
+    }
+
+    pub fn start_recording(&self, output_path: &Path) {
+        let guard = self.core.lock().unwrap();
+        if let Some(c) = guard.as_ref() {
+            set_prop(&c.api, c.handle, "stream-record", &output_path.to_string_lossy());
+        }
+    }
+
+    pub fn stop_recording(&self) {
+        let guard = self.core.lock().unwrap();
+        if let Some(c) = guard.as_ref() {
+            set_prop(&c.api, c.handle, "stream-record", "");
+        }
+    }
+
+    pub fn save_screenshot(&self, output_path: &Path) {
+        let guard = self.core.lock().unwrap();
+        if let Some(c) = guard.as_ref() {
+            let p = output_path.to_string_lossy().into_owned();
+            run_command_async(&c.api, c.handle, &["screenshot-to-file", &p, "subtitles"]);
+        }
     }
 
     pub fn load_url(&self, url: &str, start_pos_ms: i64, is_vod: bool, settings: &AppSettings) {
@@ -265,9 +295,11 @@ impl MpvEngine {
             return;
         };
         c.has_video_frame = false;
+        set_prop(&c.api, c.handle, "stream-record", "");
         apply_vod_audio_raw(&c.api, c.handle, settings.vod_audio_mode, is_vod);
         apply_audio_norm_raw(&c.api, c.handle, settings.audio_norm);
         apply_aspect_raw(&c.api, c.handle, settings.aspect_mode);
+        apply_video_eq_raw(&c.api, c.handle, settings);
         set_prop(&c.api, c.handle, "pause", "no");
         set_prop(&c.api, c.handle, "speed", "1.0");
         set_prop(&c.api, c.handle, "audio-delay", "0");
@@ -289,6 +321,7 @@ impl MpvEngine {
             return;
         };
         c.has_video_frame = false;
+        set_prop(&c.api, c.handle, "stream-record", "");
         run_command_async(&c.api, c.handle, &["stop"]);
     }
 
@@ -635,7 +668,8 @@ impl MpvEngine {
                         h,
                         internal_format: glow::RGBA8 as c_int,
                     };
-                    let mut flip_y: c_int = 0;
+                    // OpenGL FBO origin is bottom-left while libmpv outputs top-to-bottom -> flip_y = 1!
+                    let mut flip_y: c_int = 1;
                     let mut block_target: c_int = 0;
                     let mut params = [
                         mpv_render_param {
@@ -726,6 +760,19 @@ unsafe fn restore_fbos(gl: &glow::Context, draw_fbo: i32, read_fbo: i32) {
 
 fn apply_audio_norm_raw(api: &MpvApi, handle: *mut mpv_handle, mode: AudioNormMode) {
     set_prop(api, handle, "af", mode.mpv_af_filter());
+}
+
+fn apply_video_eq_raw(api: &MpvApi, handle: *mut mpv_handle, settings: &AppSettings) {
+    set_prop(
+        api,
+        handle,
+        "deinterlace",
+        if settings.deinterlace { "yes" } else { "no" },
+    );
+    set_prop(api, handle, "brightness", &settings.brightness.clamp(-50, 50).to_string());
+    set_prop(api, handle, "contrast", &settings.contrast.clamp(-50, 50).to_string());
+    set_prop(api, handle, "saturation", &settings.saturation.clamp(-50, 50).to_string());
+    set_prop(api, handle, "sharpen", &format!("{:.2}", settings.sharpen.clamp(0.0, 1.5)));
 }
 
 fn apply_vod_audio_raw(api: &MpvApi, handle: *mut mpv_handle, mode: VodAudioMode, is_vod: bool) {

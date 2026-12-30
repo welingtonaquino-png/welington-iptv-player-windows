@@ -18,7 +18,7 @@ pub fn render_epg_guide(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalet
     // Header bar
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("📅 GUIA TV — Grade Horizontal")
+            RichText::new("GUIA TV — Grade Horizontal")
                 .strong()
                 .size(16.0)
                 .color(pal.text_primary),
@@ -29,15 +29,15 @@ pub fn render_epg_guide(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalet
                 .size(12.5)
                 .color(pal.text_secondary),
         );
-        if ui.button("🔄 Atualizar EPG").clicked() {
+        if ui.button("Atualizar EPG").clicked() {
             app.refresh_epg_now();
         }
-        if ui.button("🔔 Lembretes").clicked() {
+        if ui.button("Lembretes").clicked() {
             app.show_reminders_dialog = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
-                RichText::new("Clique: Passado (↺ Replay) • Agora (Assistir) • Futuro (🔔 Lembrete)")
+                RichText::new("Clique: Passado (↺ Replay) • Agora (Assistir) • Futuro (+ Lembrete)")
                     .size(11.5)
                     .color(pal.text_muted),
             );
@@ -234,9 +234,9 @@ pub fn render_epg_guide(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalet
                         let prefix = if is_past && ch.tv_archive {
                             "↺ "
                         } else if !is_live && !is_past {
-                            "🔔 "
+                            "+ "
                         } else {
-                            "● "
+                            "▶ "
                         };
                         let cp = p.with_clip_rect(block.shrink(4.0));
                         cp.text(

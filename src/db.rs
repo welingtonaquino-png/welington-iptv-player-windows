@@ -634,6 +634,21 @@ impl IptvDatabase {
         );
     }
 
+    pub fn mark_episodes_watched(&mut self, series_id: &str, episode_ids: &[String]) {
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Ok(tx) = self.conn.transaction() {
+            for ep_id in episode_ids {
+                let _ = tx.execute(
+                    "INSERT OR REPLACE INTO watch_history
+                     (stream_id, type, position_ms, duration_ms, watched, series_id, subtitle_label, updated_at)
+                     VALUES (?1, 'series', 1, 1, 1, ?2, '', ?3)",
+                    params![ep_id, series_id, now],
+                );
+            }
+            let _ = tx.commit();
+        }
+    }
+
     pub fn get_saved_position_ms(&self, stream_id: &str, stream_type: StreamType) -> i64 {
         self.conn
             .query_row(

@@ -136,6 +136,46 @@ pub fn apply_egui_theme(ctx: &Context, theme: AppTheme, scale: FontScale) -> The
     pal
 }
 
+/// Loads native Windows fonts (`Segoe UI` + `Segoe UI Symbol`) when running on Windows
+/// so text is razor-sharp and symbols never render as missing-glyph squares (`□`).
+pub fn install_windows_native_fonts(ctx: &Context) {
+    #[cfg(windows)]
+    {
+        let mut fonts = egui::FontDefinitions::default();
+        let candidates = [
+            ("win_segoe_ui", r"C:\Windows\Fonts\segoeui.ttf"),
+            ("win_segoe_sym", r"C:\Windows\Fonts\seguisym.ttf"),
+        ];
+        let mut loaded = Vec::new();
+        for (name, path) in candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                fonts
+                    .font_data
+                    .insert(name.to_string(), egui::FontData::from_owned(bytes));
+                loaded.push(name.to_string());
+            }
+        }
+        if !loaded.is_empty() {
+            if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                for (i, name) in loaded.iter().enumerate() {
+                    prop.insert(i, name.clone());
+                }
+            }
+            if let (Some(mono), Some(sym)) = (
+                fonts.families.get_mut(&egui::FontFamily::Monospace),
+                loaded.iter().find(|n| n.as_str() == "win_segoe_sym"),
+            ) {
+                mono.push(sym.clone());
+            }
+            ctx.set_fonts(fonts);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ctx;
+    }
+}
+
 pub fn paint_monogram(ui: &Ui, rect: Rect, raw_name: &str, is_poster: bool, rounding: f32) {
     let (initials, [r, g, b]) = monogram_spec(raw_name, is_poster);
     let bg = Color32::from_rgba_unmultiplied(r, g, b, if is_poster { 155 } else { 195 });

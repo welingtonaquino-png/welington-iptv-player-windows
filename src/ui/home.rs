@@ -1,62 +1,111 @@
-use crate::catalog::split_channel_quality;
+use crate::catalog::{normalize_search_text, split_channel_quality};
 use crate::model::{fmt_hhmm, QualityFilter, StreamItem, StreamType};
 use crate::ui::theme::{paint_monogram, progress_bar_slim, quality_badge, ThemePalette};
 use crate::ui::{MainTab, WelingtonIptvApp};
 use chrono::Utc;
-use egui::{Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, CursorIcon, FontId, Id, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2};
 
 pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("▶ WELINGTON IPTV").strong().size(15.5).color(pal.accent));
-        ui.add_space(6.0);
+        ui.add_space(4.0);
 
+        // Quick Profile dropdown menu (replaces buggy modal jump on "Principal")
         let prof = app.config.active_profile();
         let prof_badge = if prof.is_kids {
-            format!("👶 {}", prof.name)
+            format!("[Kids] {} ▾", prof.name)
         } else {
-            format!("👤 {}", prof.name)
+            format!("{} ▾", prof.name)
         };
-        if ui
-            .small_button(RichText::new(prof_badge).color(pal.text_secondary))
-            .on_hover_text("Trocar ou gerenciar perfis")
-            .clicked()
-        {
-            app.settings_tab = crate::ui::settings::SettingsSection::AccountSync;
-            app.show_settings_dialog = true;
+        let active_id = app.config.data.active_profile_id.clone();
+        let profiles: Vec<(String, String, bool)> = app
+            .config
+            .data
+            .profiles
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone(), p.is_kids))
+            .collect();
+        let mut switch_to: Option<String> = None;
+
+        ui.menu_button(RichText::new(prof_badge).color(pal.text_primary), |ui| {
+            ui.set_min_width(210.0);
+            ui.label(RichText::new("Trocar Perfil").strong().size(12.0).color(pal.text_muted));
+            for (pid, pname, is_kids) in &profiles {
+                let mark = if *pid == active_id { "✓ " } else { "   " };
+                let lbl = if *is_kids {
+                    format!("{mark}{pname} (Kids)")
+                } else {
+                    format!("{mark}{pname}")
+                };
+                if ui.button(lbl).clicked() {
+                    if *pid != active_id {
+                        switch_to = Some(pid.clone());
+                    }
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            if ui.button("+ Novo Perfil Isolado...").clicked() {
+                app.show_new_profile_dialog = true;
+                ui.close_menu();
+            }
+            if ui.button("Trocar Conta / Login").clicked() {
+                app.show_login_screen = true;
+                ui.close_menu();
+            }
+            if ui.button("Gerenciar Perfis & Backup...").clicked() {
+                app.settings_tab = crate::ui::settings::SettingsSection::AccountSync;
+                app.show_settings_dialog = true;
+                ui.close_menu();
+            }
+        });
+        if let Some(pid) = switch_to {
+            app.switch_profile(&pid);
         }
 
         ui.separator();
 
-        for (tab, label) in [
-            (MainTab::Live, "📺 Ao Vivo"),
-            (MainTab::EpgGuide, "📅 Guia TV"),
-            (MainTab::Vod, "🎬 Filmes"),
-            (MainTab::Series, "🎞 Séries"),
+        for (idx, (tab, label)) in [
+            (MainTab::Live, "Ao Vivo"),
+            (MainTab::EpgGuide, "Guia TV"),
+            (MainTab::Vod, "Filmes"),
+            (MainTab::Series, "Séries"),
             (MainTab::Favorites, "★ Favoritos"),
-            (MainTab::ContinueWatching, "⏯ Continuar"),
-        ] {
+            (MainTab::ContinueWatching, "▶ Continuar"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let selected = app.active_tab == tab
                 && app.selected_vod_item.is_none()
                 && app.selected_series_item.is_none()
                 && app.global_search_query.trim().is_empty();
-            if ui.selectable_label(selected, label).clicked() {
-                app.active_tab = tab;
-                app.selected_vod_item = None;
-                app.selected_series_item = None;
-                app.global_search_query.clear();
-                app.reload_catalog_lists();
+            if ui
+                .selectable_label(selected, label)
+                .on_hover_text(format!("Atalho: Ctrl+{}", idx + 1))
+                .clicked()
+            {
+                app.select_main_tab(tab);
             }
         }
 
         ui.separator();
 
-        // Global search ("Tudo")
+        // Global search ("Buscar Tudo", Ctrl+F focuses!)
+        let search_id = Id::new("global_search_input");
         let search_resp = ui.add(
             egui::TextEdit::singleline(&mut app.global_search_query)
-                .desired_width(185.0)
-                .hint_text("🔍 Buscar Tudo..."),
+                .id(search_id)
+                .desired_width(180.0)
+                .hint_text("Buscar Tudo... (Ctrl+F)"),
         );
+        if app.focus_search_requested {
+            app.focus_search_requested = false;
+            search_resp.request_focus();
+        }
         if search_resp.changed() {
+            app.selected_vod_item = None;
+            app.selected_series_item = None;
             app.refresh_global_search();
         }
         if search_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -70,56 +119,62 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .button("⚙ Config")
+                .button("Config")
                 .on_hover_text("Configurações (5 seções)")
                 .clicked()
             {
                 app.show_settings_dialog = true;
             }
 
-            let top_label = if app.mini_always_on_top {
-                "📌 Sair Mini"
+            let pip_label = if app.mini_always_on_top {
+                "Sair PiP"
             } else {
-                "📌 Mini-Topo"
+                "Mini-PiP (T)"
             };
             if ui
-                .button(top_label)
-                .on_hover_text("Alternar janela compacta Sempre no Topo (tecla T)")
+                .button(pip_label)
+                .on_hover_text("Mini-Player flutuante sem bordas Sempre no Topo (tecla T)")
                 .clicked()
             {
                 app.toggle_mini_always_on_top(ui.ctx());
             }
 
             if ui
-                .add_enabled(!app.is_syncing, egui::Button::new("🔄 Sync"))
+                .add_enabled(!app.is_syncing, egui::Button::new("Sync"))
                 .on_hover_text("Sincronizar catálogo agora")
                 .clicked()
             {
                 app.trigger_catalog_sync(false);
             }
 
-            // Account expiry warning pill (<= 7 days)
+            if app.is_recording
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new("REC ■").strong().color(Color32::WHITE))
+                            .fill(pal.live_red),
+                    )
+                    .on_hover_text("Gravando DVR — clique para parar")
+                    .clicked()
+            {
+                app.toggle_recording();
+            }
+
             if let Some(acc) = &app.account_info {
                 if let Some(days) = acc.days_until_expiry(Utc::now().timestamp()) {
                     if days <= 7 {
                         let txt = if days < 0 {
-                            "⚠ Conta expirada!".to_string()
+                            "Conta expirada!".to_string()
                         } else {
-                            format!("⚠ Vence em {days}d")
+                            format!("Vence em {days}d")
                         };
                         ui.label(RichText::new(txt).color(pal.gold).strong().size(12.0));
                     }
                 }
             }
 
-            // Update available pill
             if let Some(upd) = &app.available_update {
                 if ui
-                    .button(
-                        RichText::new(format!("⬆ v{}", upd.version))
-                            .color(pal.green)
-                            .strong(),
-                    )
+                    .button(RichText::new(format!("⬆ v{}", upd.version)).color(pal.green).strong())
                     .clicked()
                 {
                     app.show_update_dialog = true;
@@ -128,7 +183,6 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
         });
     });
 
-    // Recent searches quick chips when search bar is focused or non-empty
     let recents = app.config.active_profile().recent_searches.clone();
     if !recents.is_empty() && !app.global_search_query.is_empty() {
         ui.horizontal_wrapped(|ui| {
@@ -149,9 +203,28 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
 pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette) {
     let total_w = ui.available_width();
     let total_h = ui.available_height();
-    let cat_w = (total_w * 0.19).clamp(185.0, 250.0);
-    let preview_w = (total_w * 0.36).clamp(320.0, 480.0);
-    let list_w = (total_w - cat_w - preview_w - 20.0).max(260.0);
+
+    let collapsed = app.config.data.settings.categories_collapsed || app.theater_mode;
+    let cat_w = if collapsed {
+        32.0
+    } else {
+        app.config
+            .data
+            .settings
+            .cat_panel_width
+            .clamp(165.0, (total_w * 0.28).max(200.0))
+    };
+
+    let preview_w = if app.theater_mode {
+        (total_w * 0.72).clamp(480.0, (total_w - 280.0).max(480.0))
+    } else {
+        app.config
+            .data
+            .settings
+            .preview_panel_width
+            .clamp(310.0, (total_w * 0.54).max(340.0))
+    };
+    let list_w = (total_w - cat_w - preview_w - 22.0).max(210.0);
 
     let mut select_cat: Option<String> = None;
     let mut toggle_pin: Option<String> = None;
@@ -160,88 +233,151 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
     let mut fullscreen_ch: Option<StreamItem> = None;
     let mut fav_ch: Option<StreamItem> = None;
     let mut epg_ch: Option<StreamItem> = None;
+    let mut copy_url_ch: Option<StreamItem> = None;
+    let mut ext_play_ch: Option<StreamItem> = None;
 
     ui.horizontal_top(|ui| {
-        // ===== ZONE 1: Categories =====
+        // ===== ZONE 1: Collapsible Categories with quick filter =====
         ui.allocate_ui_with_layout(
             Vec2::new(cat_w, total_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("CATEGORIAS").strong().size(12.0).color(pal.text_muted));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.checkbox(&mut app.show_hidden_categories, "Ocultas")
-                            .on_hover_text("Exibir categorias ocultas");
-                    });
-                });
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("live_cats_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let sel_all = app.selected_live_cat == "ALL";
+                if collapsed {
+                    if ui
+                        .add_sized(Vec2::new(28.0, 28.0), egui::Button::new("▶"))
+                        .on_hover_text("Expandir categorias")
+                        .clicked()
+                    {
+                        app.theater_mode = false;
+                        app.config.data.settings.categories_collapsed = false;
+                        app.config.save();
+                    }
+                } else {
+                    ui.horizontal(|ui| {
                         if ui
-                            .selectable_label(sel_all, format!("📡 Todos os Canais ({})", app.live_total_count))
+                            .small_button("◀")
+                            .on_hover_text("Recolher barra de categorias")
                             .clicked()
                         {
-                            select_cat = Some("ALL".to_string());
+                            app.config.data.settings.categories_collapsed = true;
+                            app.config.save();
                         }
-                        let sel_rec = app.selected_live_cat == "RECENTS";
-                        if ui.selectable_label(sel_rec, "🕒 Recentes (Últimos 10)").clicked() {
-                            select_cat = Some("RECENTS".to_string());
-                        }
-                        ui.separator();
-
-                        for cat in &app.live_categories {
-                            let prefix = if cat.is_pinned {
-                                "📌 "
-                            } else if cat.is_hidden {
-                                "🙈 "
-                            } else {
-                                ""
-                            };
-                            let label = format!("{prefix}{} ({})", cat.name, cat.item_count);
-                            let resp = ui.selectable_label(app.selected_live_cat == cat.id, label);
-                            if resp.clicked() {
-                                select_cat = Some(cat.id.clone());
+                        ui.label(RichText::new("CATEGORIAS").strong().size(11.5).color(pal.text_muted));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .checkbox(&mut app.show_hidden_categories, "Ocultas")
+                                .changed()
+                            {
+                                app.reload_catalog_lists();
                             }
-                            resp.context_menu(|ui| {
-                                if ui
-                                    .button(if cat.is_pinned {
-                                        "Desafixar do topo"
-                                    } else {
-                                        "📌 Fixar no topo"
-                                    })
-                                    .clicked()
-                                {
-                                    toggle_pin = Some(cat.id.clone());
-                                    ui.close_menu();
-                                }
-                                if ui
-                                    .button(if cat.is_hidden {
-                                        "👁 Reexibir categoria"
-                                    } else {
-                                        "🙈 Ocultar categoria"
-                                    })
-                                    .clicked()
-                                {
-                                    toggle_hide = Some(cat.id.clone());
-                                    ui.close_menu();
-                                }
-                            });
-                        }
+                        });
                     });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.cat_filter_query)
+                            .desired_width(cat_w - 8.0)
+                            .hint_text("Filtrar categoria..."),
+                    );
+                    ui.add_space(4.0);
+                    let cat_q = normalize_search_text(&app.cat_filter_query);
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("live_cats_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if cat_q.is_empty() {
+                                let sel_all = app.selected_live_cat == "ALL";
+                                if ui
+                                    .selectable_label(sel_all, format!("Todos os Canais ({})", app.live_total_count))
+                                    .clicked()
+                                {
+                                    select_cat = Some("ALL".to_string());
+                                }
+                                let sel_rec = app.selected_live_cat == "RECENTS";
+                                if ui.selectable_label(sel_rec, "Recentes (Últimos 10)").clicked() {
+                                    select_cat = Some("RECENTS".to_string());
+                                }
+                                ui.separator();
+                            }
+
+                            for cat in &app.live_categories {
+                                if !cat_q.is_empty() && !normalize_search_text(&cat.name).contains(&cat_q) {
+                                    continue;
+                                }
+                                let prefix = if cat.is_pinned {
+                                    "★ "
+                                } else if cat.is_hidden {
+                                    "[Oculta] "
+                                } else {
+                                    ""
+                                };
+                                let label = format!("{prefix}{} ({})", cat.name, cat.item_count);
+                                let resp = ui.selectable_label(app.selected_live_cat == cat.id, label);
+                                if resp.clicked() {
+                                    select_cat = Some(cat.id.clone());
+                                }
+                                resp.context_menu(|ui| {
+                                    if ui
+                                        .button(if cat.is_pinned {
+                                            "Desafixar do topo"
+                                        } else {
+                                            "Fixar no topo"
+                                        })
+                                        .clicked()
+                                    {
+                                        toggle_pin = Some(cat.id.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .button(if cat.is_hidden {
+                                            "Reexibir categoria"
+                                        } else {
+                                            "Ocultar categoria"
+                                        })
+                                        .clicked()
+                                    {
+                                        toggle_hide = Some(cat.id.clone());
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
+                        });
+                }
             },
         );
 
-        ui.separator();
+        // Draggable splitter 1 (Categories | Channels)
+        if !collapsed {
+            let (spl_r, spl_resp) =
+                ui.allocate_exact_size(Vec2::new(6.0, total_h), Sense::click_and_drag());
+            let spl_resp = spl_resp.on_hover_cursor(CursorIcon::ResizeHorizontal);
+            ui.painter().line_segment(
+                [Pos2::new(spl_r.center().x, spl_r.top()), Pos2::new(spl_r.center().x, spl_r.bottom())],
+                Stroke::new(
+                    if spl_resp.hovered() || spl_resp.dragged() { 2.0_f32 } else { 1.0_f32 },
+                    if spl_resp.hovered() || spl_resp.dragged() { pal.accent } else { pal.border },
+                ),
+            );
+            if spl_resp.dragged() {
+                app.config.data.settings.cat_panel_width =
+                    (app.config.data.settings.cat_panel_width + spl_resp.drag_delta().x).clamp(165.0, 380.0);
+            }
+            if spl_resp.drag_stopped() {
+                app.config.save();
+            }
+            if spl_resp.double_clicked() {
+                app.config.data.settings.cat_panel_width = 225.0;
+                app.config.save();
+            }
+        } else {
+            ui.separator();
+        }
 
         // ===== ZONE 2: Virtualized Channel List =====
         ui.allocate_ui_with_layout(
             Vec2::new(list_w, total_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
-                // Quality Filter & Sort Toolbar
+                ui.set_max_width(list_w);
                 ui.horizontal_wrapped(|ui| {
                     for &qf in QualityFilter::all() {
                         let active = app.config.data.settings.quality_filter == qf;
@@ -259,7 +395,7 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                         app.reload_live_streams();
                     }
                     if ui
-                        .small_button("📡 Afiliadas")
+                        .small_button("Afiliadas")
                         .on_hover_text("Escolher afiliada única (Globo, SBT, Record, Band...)")
                         .clicked()
                     {
@@ -272,7 +408,7 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                     ui.add_space(32.0);
                     ui.label(RichText::new("Nenhum canal encontrado com os filtros atuais.").color(pal.text_muted));
                 } else {
-                    let row_h = 56.0f32;
+                    let row_h = 54.0f32;
                     let now_ms = Utc::now().timestamp_millis();
                     let active_id = app
                         .playback
@@ -286,10 +422,18 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                         .show_rows(ui, row_h, app.live_streams.len(), |ui, range| {
                             for idx in range {
                                 let ch = &app.live_streams[idx];
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width() - 4.0, row_h - 4.0),
-                                    Sense::click(),
+                                let (rect, _) = ui.allocate_exact_size(
+                                    Vec2::new((ui.available_width() - 4.0).max(160.0), row_h),
+                                    Sense::hover(),
                                 );
+                                let resp = ui
+                                    .interact(
+                                        rect,
+                                        ui.make_persistent_id(("live_row", &ch.stream_id, idx)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+
                                 let is_playing = ch.stream_id == active_id;
                                 let bg = if is_playing {
                                     pal.bg_selected
@@ -300,7 +444,11 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                                 };
                                 ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
                                 if is_playing {
-                                    ui.painter().rect_stroke(rect, Rounding::same(8.0), Stroke::new(1.2_f32, pal.accent));
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        Rounding::same(8.0),
+                                        Stroke::new(1.2_f32, pal.accent),
+                                    );
                                 }
 
                                 // Channel number
@@ -334,18 +482,27 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                                     paint_monogram(ui, logo_rect, &ch.name, false, 6.0);
                                 }
 
-                                // Name + catchup + quality + live EPG snippet
+                                // Live GPU vector dot when playing (never a □ glyph!)
+                                let mut text_left = logo_rect.right() + 10.0;
+                                if is_playing {
+                                    ui.painter().circle_filled(
+                                        Pos2::new(text_left + 4.0, rect.top() + 17.0),
+                                        4.0,
+                                        pal.live_red,
+                                    );
+                                    text_left += 13.0;
+                                }
+
                                 let (clean_name, q_tag) = split_channel_quality(&ch.name);
-                                let title_str = format!(
-                                    "{}{}{}",
-                                    if is_playing { "● " } else { "" },
-                                    if ch.tv_archive { "↺ " } else { "" },
+                                let title_str = if ch.tv_archive {
+                                    format!("↺ {clean_name}")
+                                } else {
                                     clean_name
-                                );
-                                let text_left = logo_rect.right() + 10.0;
+                                };
+                                let right_reserve = if q_tag.is_some() { 76.0 } else { 28.0 };
                                 let text_clip = Rect::from_min_max(
                                     Pos2::new(text_left, rect.top() + 3.0),
-                                    Pos2::new(rect.right() - 78.0, rect.bottom() - 3.0),
+                                    Pos2::new((rect.right() - right_reserve).max(text_left + 20.0), rect.bottom() - 3.0),
                                 );
                                 ui.painter().with_clip_rect(text_clip).text(
                                     Pos2::new(text_left, rect.top() + 17.0),
@@ -355,28 +512,26 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                                     pal.text_primary,
                                 );
 
-                                // EPG now line
+                                // Live EPG snippet (XMLTV or cached Xtream short EPG)
                                 let epg_line = app
-                                    .xmltv
-                                    .get_now_next(&ch.name, &ch.epg_channel_id)
-                                    .and_then(|e| e.now)
+                                    .current_epg_for_channel(ch)
+                                    .now
                                     .map(|p| {
                                         let pct = (p.progress_at(now_ms) * 100.0) as i32;
                                         format!("{} ({pct}%)", p.title)
                                     })
-                                    .unwrap_or_else(|| "Clique 1x: Prévia • 2x: Tela Cheia".to_string());
+                                    .unwrap_or_else(|| "Clique 1x: Prévia | 2x: Tela Cheia".to_string());
                                 ui.painter().with_clip_rect(text_clip).text(
-                                    Pos2::new(text_left, rect.bottom() - 14.0),
+                                    Pos2::new(logo_rect.right() + 10.0, rect.bottom() - 14.0),
                                     egui::Align2::LEFT_CENTER,
                                     epg_line,
                                     FontId::proportional(11.5),
                                     pal.text_muted,
                                 );
 
-                                // Quality badge & Fav indicator on right
                                 if let Some(tag) = q_tag {
                                     let q_rect = Rect::from_min_size(
-                                        Pos2::new(rect.right() - 70.0, rect.center().y - 9.0),
+                                        Pos2::new(rect.right() - 68.0, rect.center().y - 9.0),
                                         Vec2::new(36.0, 18.0),
                                     );
                                     ui.painter().rect_filled(
@@ -394,7 +549,7 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                                 }
                                 if ch.is_favorite {
                                     ui.painter().text(
-                                        Pos2::new(rect.right() - 18.0, rect.center().y),
+                                        Pos2::new(rect.right() - 16.0, rect.center().y),
                                         egui::Align2::CENTER_CENTER,
                                         "★",
                                         FontId::proportional(15.0),
@@ -409,11 +564,16 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                                 }
 
                                 resp.context_menu(|ui| {
-                                    if ui.button("⛶ Assistir em Tela Cheia").clicked() {
+                                    if ui.button("Assistir em Tela Cheia (F)").clicked() {
                                         fullscreen_ch = Some(ch.clone());
                                         ui.close_menu();
                                     }
-                                    if ui.button("📅 Guia 24h / Catch-up / Lembretes").clicked() {
+                                    if ui.button("Abrir no Modo Teatro (W)").clicked() {
+                                        app.theater_mode = true;
+                                        preview_ch = Some(ch.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Guia 24h / Catch-up / Lembretes").clicked() {
                                         epg_ch = Some(ch.clone());
                                         ui.close_menu();
                                     }
@@ -428,6 +588,15 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                                         fav_ch = Some(ch.clone());
                                         ui.close_menu();
                                     }
+                                    ui.separator();
+                                    if ui.button("Copiar URL do Stream").clicked() {
+                                        copy_url_ch = Some(ch.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Abrir no Player Externo (VLC/MPV)").clicked() {
+                                        ext_play_ch = Some(ch.clone());
+                                        ui.close_menu();
+                                    }
                                 });
                             }
                         });
@@ -435,16 +604,45 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
             },
         );
 
-        ui.separator();
+        // Draggable splitter 2 (Channels | Preview)
+        if !app.theater_mode {
+            let (spl_r, spl_resp) =
+                ui.allocate_exact_size(Vec2::new(6.0, total_h), Sense::click_and_drag());
+            let spl_resp = spl_resp.on_hover_cursor(CursorIcon::ResizeHorizontal);
+            ui.painter().line_segment(
+                [Pos2::new(spl_r.center().x, spl_r.top()), Pos2::new(spl_r.center().x, spl_r.bottom())],
+                Stroke::new(
+                    if spl_resp.hovered() || spl_resp.dragged() { 2.0_f32 } else { 1.0_f32 },
+                    if spl_resp.hovered() || spl_resp.dragged() { pal.accent } else { pal.border },
+                ),
+            );
+            if spl_resp.dragged() {
+                app.config.data.settings.preview_panel_width =
+                    (app.config.data.settings.preview_panel_width - spl_resp.drag_delta().x)
+                        .clamp(310.0, (total_w * 0.56).max(340.0));
+            }
+            if spl_resp.drag_stopped() {
+                app.config.save();
+            }
+            if spl_resp.double_clicked() {
+                app.config.data.settings.preview_panel_width = 440.0;
+                app.config.save();
+            }
+        } else {
+            ui.separator();
+        }
 
-        // ===== ZONE 3: Mini-Player GPU Preview + Live EPG Panel =====
+        // ===== ZONE 3: Mini-Player / Theater GPU Preview + Live Controls + Wrapped EPG =====
+        let inner_w = (preview_w - 14.0).max(260.0);
         ui.allocate_ui_with_layout(
             Vec2::new(preview_w, total_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
-                let video_h = (preview_w * 9.0 / 16.0).min(total_h * 0.48);
+                ui.set_max_width(inner_w);
+                let max_video_h = if app.theater_mode { total_h * 0.68 } else { total_h * 0.46 };
+                let video_h = (inner_w * 9.0 / 16.0).min(max_video_h).max(165.0);
                 let (video_rect, video_resp) =
-                    ui.allocate_exact_size(Vec2::new(preview_w - 6.0, video_h), Sense::click());
+                    ui.allocate_exact_size(Vec2::new(inner_w, video_h), Sense::click());
                 ui.painter().rect_filled(video_rect, Rounding::same(8.0), Color32::BLACK);
 
                 if app.playback.is_some() && app.mpv.is_available() {
@@ -454,7 +652,7 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                         video_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         if app.mpv.is_available() {
-                            "Selecione um canal para pré-visualizar"
+                            "Selecione um canal para assistir"
                         } else {
                             "libmpv-2.dll não encontrada"
                         },
@@ -467,109 +665,204 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                 if video_resp.double_clicked() && app.playback.is_some() {
                     app.enter_fullscreen(ui.ctx());
                 }
-
-                ui.add_space(10.0);
-
-                if let Some(pb) = app.playback.clone() {
-                    let ch = &pb.item;
-                    ui.horizontal(|ui| {
-                        let (_, qtag) = split_channel_quality(&ch.name);
-                        ui.label(RichText::new(&ch.name).strong().size(16.0).color(pal.text_primary));
-                        if let Some(t) = qtag {
-                            quality_badge(ui, t);
-                        }
-                        if ch.tv_archive {
-                            ui.label(RichText::new("↺ Catch-up").color(pal.accent).size(12.0));
-                        }
-                    });
-
-                    if let Some(status) = &pb.status_banner {
-                        ui.label(RichText::new(status).color(pal.gold).size(12.0));
+                // Mouse wheel over preview video adjusts volume directly!
+                if video_resp.hovered() && app.playback.is_some() {
+                    let sy = ui.input(|i| i.raw_scroll_delta.y);
+                    if sy.abs() > 1.0 {
+                        app.adjust_volume(if sy > 0.0 { 5.0 } else { -5.0 });
                     }
-
-                    ui.add_space(6.0);
-                    let epg = app.current_epg_for_channel(ch);
-                    let now_ms = Utc::now().timestamp_millis();
-                    if let Some(now_p) = &epg.now {
-                        ui.label(
-                            RichText::new(format!("AGORA: {}", now_p.title))
-                                .strong()
-                                .color(pal.accent),
-                        );
-                        ui.label(RichText::new(now_p.time_range_str()).size(12.0).color(pal.text_muted));
-                        let (bar_r, _) =
-                            ui.allocate_exact_size(Vec2::new(preview_w - 16.0, 5.0), Sense::hover());
-                        progress_bar_slim(ui, bar_r, now_p.progress_at(now_ms), pal.accent);
-                        if !now_p.description.is_empty() {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(&now_p.description).size(12.0).color(pal.text_secondary));
-                        }
-                    } else {
-                        ui.label(RichText::new("Sem informações de EPG no momento.").size(12.0).color(pal.text_muted));
-                    }
-                    if let Some(next_p) = &epg.next {
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "A SEGUIR ({}): {}",
-                                fmt_hhmm(next_p.start_ms),
-                                next_p.title
-                            ))
-                            .size(12.5)
-                            .color(pal.text_secondary),
-                        );
-                    }
-
-                    ui.add_space(12.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("⛶ Tela Cheia (F)").strong().color(Color32::WHITE))
-                                    .fill(pal.accent),
-                            )
-                            .clicked()
-                        {
-                            app.enter_fullscreen(ui.ctx());
-                        }
-                        if ui.button("📅 Guia 24h / Replay").clicked() {
-                            epg_ch = Some(ch.clone());
-                        }
-                        if ui
-                            .button(if ch.is_favorite { "★ Favorito" } else { "☆ Favoritar" })
-                            .clicked()
-                        {
-                            fav_ch = Some(ch.clone());
-                        }
-                        let proto = if pb.using_hls { "HLS → TS" } else { "TS → HLS" };
-                        if ui.button(proto).clicked() {
-                            app.toggle_live_protocol();
-                        }
-                        if ui.button("🔄 Reconectar").clicked() {
-                            app.manual_reconnect();
-                        }
-                        if ui.button("⏹ Parar").clicked() {
-                            app.stop_playback();
-                        }
-                    });
-                } else {
-                    ui.label(
-                        RichText::new("Dicas de Atalhos no Windows:")
-                            .strong()
-                            .color(pal.text_secondary),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "• Clique 1x: Prévia no Mini-Player\n\
-                             • Clique 2x ou F: Tela Cheia Instantânea (0ms)\n\
-                             • Tecla ← na tela cheia: Mini-Guia transparente\n\
-                             • Tecla T: Janela Mini Sempre no Topo\n\
-                             • Tecla 0: Canal Anterior (Recall) • 1–9: Número\n\
-                             • Tecla I: Informações Técnicas do Stream",
-                        )
-                        .size(12.0)
-                        .color(pal.text_muted),
-                    );
                 }
+
+                ui.add_space(6.0);
+
+                // Direct PC Desktop Volume + Pause + Real Stream Quality Bar right below preview
+                if app.playback.is_some() {
+                    ui.horizontal(|ui| {
+                        let play_lbl = if app.stats.paused { "▶" } else { "⏸" };
+                        if ui.small_button(play_lbl).on_hover_text("Play / Pausar (Espaço)").clicked() {
+                            app.mpv.toggle_pause();
+                        }
+                        let mute_lbl = if app.config.data.settings.muted || app.config.data.settings.volume <= 0.1 {
+                            "Mudo"
+                        } else {
+                            "Som"
+                        };
+                        if ui.small_button(mute_lbl).on_hover_text("Mutar (M)").clicked() {
+                            app.toggle_mute();
+                        }
+                        let mut vol = app.config.data.settings.volume;
+                        if ui
+                            .add_sized(
+                                Vec2::new(88.0, 16.0),
+                                egui::Slider::new(&mut vol, 0.0..=150.0).show_value(false),
+                            )
+                            .changed()
+                        {
+                            app.set_volume(vol);
+                        }
+                        ui.label(RichText::new(format!("{:.0}%", app.config.data.settings.volume)).size(11.5).color(pal.text_muted));
+
+                        // Real detected video resolution / FPS / codec badge
+                        if app.stats.width > 0 && app.stats.height > 0 {
+                            let fps_s = if app.stats.fps > 1.0 {
+                                format!(" {:.0}fps", app.stats.fps)
+                            } else {
+                                String::new()
+                            };
+                            let vc = if !app.stats.video_codec.is_empty() {
+                                format!(" {}", app.stats.video_codec.to_uppercase())
+                            } else {
+                                String::new()
+                            };
+                            ui.label(
+                                RichText::new(format!("{}p{fps_s}{vc}", app.stats.height))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(pal.green),
+                            );
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+
+                // Scrollable info & action controls inside preview column (NEVER overflows right edge!)
+                egui::ScrollArea::vertical()
+                    .id_salt("live_preview_info_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width((inner_w - 8.0).max(220.0));
+                        if let Some(pb) = app.playback.clone() {
+                            let ch = &pb.item;
+                            ui.horizontal_wrapped(|ui| {
+                                let (_, qtag) = split_channel_quality(&ch.name);
+                                ui.label(RichText::new(&ch.name).strong().size(15.5).color(pal.text_primary));
+                                if let Some(t) = qtag {
+                                    quality_badge(ui, t);
+                                }
+                                if ch.tv_archive {
+                                    ui.label(RichText::new("↺ Catch-up").color(pal.accent).size(12.0));
+                                }
+                            });
+
+                            if let Some(status) = &pb.status_banner {
+                                ui.add(egui::Label::new(RichText::new(status).color(pal.gold).size(12.0)).wrap());
+                            }
+
+                            ui.add_space(4.0);
+                            let epg = app.current_epg_for_channel(ch);
+                            let now_ms = Utc::now().timestamp_millis();
+                            if let Some(now_p) = &epg.now {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("AGORA: {}", now_p.title))
+                                            .strong()
+                                            .color(pal.accent),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.label(RichText::new(now_p.time_range_str()).size(12.0).color(pal.text_muted));
+                                let (bar_r, _) =
+                                    ui.allocate_exact_size(Vec2::new((inner_w - 16.0).max(160.0), 5.0), Sense::hover());
+                                progress_bar_slim(ui, bar_r, now_p.progress_at(now_ms), pal.accent);
+                                if !now_p.description.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&now_p.description)
+                                                .size(12.0)
+                                                .color(pal.text_secondary),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new("Sem programação no guia no momento.")
+                                        .size(12.0)
+                                        .color(pal.text_muted),
+                                );
+                            }
+                            if let Some(next_p) = &epg.next {
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "A SEGUIR ({}): {}",
+                                            fmt_hhmm(next_p.start_ms),
+                                            next_p.title
+                                        ))
+                                        .size(12.0)
+                                        .color(pal.text_secondary),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+
+                            ui.add_space(10.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Tela Cheia (F)").strong().color(Color32::WHITE))
+                                            .fill(pal.accent),
+                                    )
+                                    .clicked()
+                                {
+                                    app.enter_fullscreen(ui.ctx());
+                                }
+                                let theater_lbl = if app.theater_mode { "Sair Teatro (W)" } else { "Teatro (W)" };
+                                if ui.button(theater_lbl).clicked() {
+                                    app.theater_mode = !app.theater_mode;
+                                }
+                                if ui.button("Guia 24h / Replay").clicked() {
+                                    epg_ch = Some(ch.clone());
+                                }
+                                if ui
+                                    .button(if ch.is_favorite { "★ Favorito" } else { "☆ Favoritar" })
+                                    .clicked()
+                                {
+                                    fav_ch = Some(ch.clone());
+                                }
+                                let proto = if pb.using_hls { "HLS / TS" } else { "TS / HLS" };
+                                if ui.button(proto).on_hover_text("Alternar MPEG-TS e HLS").clicked() {
+                                    app.toggle_live_protocol();
+                                }
+                                let rec_btn = if app.is_recording { "Parar REC" } else { "Gravar (DVR)" };
+                                if ui.button(rec_btn).clicked() {
+                                    app.toggle_recording();
+                                }
+                                if ui.button("Print (F12)").clicked() {
+                                    app.take_screenshot();
+                                }
+                                if ui.button("Reconectar").clicked() {
+                                    app.manual_reconnect();
+                                }
+                                if ui.button("Parar").clicked() {
+                                    app.stop_playback();
+                                }
+                            });
+                        } else {
+                            ui.label(
+                                RichText::new("Atalhos Rápidos no Windows:")
+                                    .strong()
+                                    .color(pal.text_secondary),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "• Clique 1x: Prévia | Clique 2x ou F: Tela Cheia\n\
+                                         • W: Modo Teatro (vídeo grande na janela)\n\
+                                         • T: Mini-Player PiP sem bordas (arrastável)\n\
+                                         • Roda do mouse no vídeo: Volume | M: Mudo\n\
+                                         • Ctrl+F: Busca Global | Ctrl+1..6: Abas\n\
+                                         • F12: Captura de Tela | Arraste .srt/.m3u na janela",
+                                    )
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
             },
         );
     });
@@ -603,9 +896,24 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
     if let Some(ch) = epg_ch {
         app.open_full_day_epg(ch);
     }
+    if let Some(ch) = copy_url_ch {
+        let u = app
+            .config
+            .active_credentials()
+            .build_stream_url(&ch, app.config.data.settings.prefer_hls_live);
+        ui.output_mut(|o| o.copied_text = u);
+        app.show_toast("URL do stream copiada!");
+    }
+    if let Some(ch) = ext_play_ch {
+        let u = app
+            .config
+            .active_credentials()
+            .build_stream_url(&ch, app.config.data.settings.prefer_hls_live);
+        app.launch_external_player(&u);
+    }
 }
 
-/// Movies or Series tab with Continue Watching inline shelf + Category sidebar + Virtualized Poster Grid.
+/// Movies or Series tab with Continue Watching inline shelf + Category sidebar + reliable Virtual Poster Grid.
 pub fn render_poster_catalog(
     app: &mut WelingtonIptvApp,
     ui: &mut Ui,
@@ -614,7 +922,16 @@ pub fn render_poster_catalog(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height();
-    let cat_w = (total_w * 0.19).clamp(185.0, 250.0);
+    let cat_w = if app.config.data.settings.categories_collapsed {
+        32.0
+    } else {
+        app.config
+            .data
+            .settings
+            .cat_panel_width
+            .clamp(175.0, (total_w * 0.25).max(200.0))
+    };
+    let right_w = (total_w - cat_w - 16.0).max(280.0);
 
     let mut select_cat: Option<String> = None;
     let mut toggle_pin: Option<String> = None;
@@ -628,169 +945,228 @@ pub fn render_poster_catalog(
             Vec2::new(cat_w, total_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
-                ui.label(RichText::new("CATEGORIAS").strong().size(12.0).color(pal.text_muted));
-                ui.add_space(4.0);
-                let cats = if stream_type == StreamType::Vod {
-                    &app.vod_categories
+                if app.config.data.settings.categories_collapsed {
+                    if ui
+                        .add_sized(Vec2::new(28.0, 28.0), egui::Button::new("▶"))
+                        .on_hover_text("Expandir categorias")
+                        .clicked()
+                    {
+                        app.config.data.settings.categories_collapsed = false;
+                        app.config.save();
+                    }
                 } else {
-                    &app.series_categories
-                };
-                let active_cat = if stream_type == StreamType::Vod {
-                    &app.selected_vod_cat
-                } else {
-                    &app.selected_series_cat
-                };
-                egui::ScrollArea::vertical()
-                    .id_salt(("cats_scroll", stream_type.as_str()))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if ui.selectable_label(active_cat == "ALL", "📚 Todas as Categorias").clicked() {
-                            select_cat = Some("ALL".to_string());
+                    ui.horizontal(|ui| {
+                        if ui.small_button("◀").on_hover_text("Recolher categorias").clicked() {
+                            app.config.data.settings.categories_collapsed = true;
+                            app.config.save();
                         }
-                        ui.separator();
-                        for cat in cats {
-                            let prefix = if cat.is_pinned { "📌 " } else { "" };
-                            let resp = ui.selectable_label(
-                                active_cat == &cat.id,
-                                format!("{prefix}{} ({})", cat.name, cat.item_count),
-                            );
-                            if resp.clicked() {
-                                select_cat = Some(cat.id.clone());
-                            }
-                            resp.context_menu(|ui| {
-                                if ui.button(if cat.is_pinned { "Desafixar" } else { "📌 Fixar no topo" }).clicked() {
-                                    toggle_pin = Some(cat.id.clone());
-                                    ui.close_menu();
-                                }
-                                if ui.button("🙈 Ocultar").clicked() {
-                                    toggle_hide = Some(cat.id.clone());
-                                    ui.close_menu();
-                                }
-                            });
-                        }
+                        ui.label(RichText::new("CATEGORIAS").strong().size(11.5).color(pal.text_muted));
                     });
-            },
-        );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.cat_filter_query)
+                            .desired_width(cat_w - 8.0)
+                            .hint_text("Filtrar categoria..."),
+                    );
+                    ui.add_space(4.0);
+                    let cat_q = normalize_search_text(&app.cat_filter_query);
 
-        ui.separator();
-
-        // Main right content: Continue Watching Shelf + Poster Grid
-        ui.vertical(|ui| {
-            // Inline Continue Watching shelf (for Movies or Series)
-            let shelf = app
-                .db
-                .get_continue_watching(Some(stream_type), app.should_hide_adult(), 16);
-            if !shelf.is_empty() {
-                ui.label(
-                    RichText::new(if stream_type == StreamType::Vod {
-                        "⏯ Continuar Assistindo — Filmes"
+                    let cats = if stream_type == StreamType::Vod {
+                        &app.vod_categories
                     } else {
-                        "⏯ Continuar Assistindo — Séries"
-                    })
-                    .strong()
-                    .size(14.5)
-                    .color(pal.accent),
-                );
-                ui.add_space(4.0);
-                egui::ScrollArea::horizontal()
-                    .id_salt(("continue_shelf", stream_type.as_str()))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for entry in &shelf {
-                                let (rect, resp) =
-                                    ui.allocate_exact_size(Vec2::new(136.0, 210.0), Sense::click());
-                                let p = ui.painter();
-                                p.rect_filled(
-                                    rect,
-                                    Rounding::same(8.0),
-                                    if resp.hovered() { pal.bg_card_hover } else { pal.bg_card },
-                                );
-                                let img_r = Rect::from_min_size(rect.min, Vec2::new(136.0, 162.0));
-                                if let Some(tex) = app.artwork.get_or_request(
-                                    &entry.item.key(),
-                                    &entry.item.icon_url,
-                                    &entry.item.name,
-                                    entry.item.stream_type,
-                                    240,
-                                ) {
-                                    p.image(
-                                        tex.id(),
-                                        img_r,
-                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                        Color32::WHITE,
-                                    );
-                                } else {
-                                    paint_monogram(ui, img_r, &entry.item.name, true, 8.0);
+                        &app.series_categories
+                    };
+                    let active_cat = if stream_type == StreamType::Vod {
+                        &app.selected_vod_cat
+                    } else {
+                        &app.selected_series_cat
+                    };
+                    egui::ScrollArea::vertical()
+                        .id_salt(("cats_scroll", stream_type.as_str()))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if cat_q.is_empty() {
+                                if ui.selectable_label(active_cat == "ALL", "Todas as Categorias").clicked() {
+                                    select_cat = Some("ALL".to_string());
                                 }
-                                let bar_r = Rect::from_min_size(
-                                    Pos2::new(rect.left() + 6.0, img_r.bottom() - 8.0),
-                                    Vec2::new(rect.width() - 12.0, 4.0),
-                                );
-                                progress_bar_slim(ui, bar_r, entry.progress_ratio(), pal.accent);
-
-                                p.with_clip_rect(rect.shrink(4.0)).text(
-                                    Pos2::new(rect.left() + 6.0, rect.bottom() - 30.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    &entry.item.name,
-                                    FontId::proportional(11.5),
-                                    pal.text_primary,
-                                );
-                                if !entry.subtitle_label.is_empty() {
-                                    p.with_clip_rect(rect.shrink(4.0)).text(
-                                        Pos2::new(rect.left() + 6.0, rect.bottom() - 14.0),
-                                        egui::Align2::LEFT_CENTER,
-                                        &entry.subtitle_label,
-                                        FontId::proportional(10.5),
-                                        pal.accent,
-                                    );
+                                ui.separator();
+                            }
+                            for cat in cats {
+                                if !cat_q.is_empty() && !normalize_search_text(&cat.name).contains(&cat_q) {
+                                    continue;
                                 }
+                                let prefix = if cat.is_pinned { "★ " } else { "" };
+                                let resp = ui.selectable_label(
+                                    active_cat == &cat.id,
+                                    format!("{prefix}{} ({})", cat.name, cat.item_count),
+                                );
                                 if resp.clicked() {
-                                    open_item = Some(entry.item.clone());
+                                    select_cat = Some(cat.id.clone());
                                 }
                                 resp.context_menu(|ui| {
-                                    if ui.button("✕ Remover de Continuar Assistindo").clicked() {
-                                        remove_continue =
-                                            Some((entry.item.stream_id.clone(), entry.item.stream_type));
+                                    if ui
+                                        .button(if cat.is_pinned { "Desafixar" } else { "Fixar no topo" })
+                                        .clicked()
+                                    {
+                                        toggle_pin = Some(cat.id.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Ocultar").clicked() {
+                                        toggle_hide = Some(cat.id.clone());
                                         ui.close_menu();
                                     }
                                 });
                             }
                         });
-                    });
-                ui.add_space(6.0);
-                ui.separator();
-            }
-
-            // Sort bar
-            ui.horizontal(|ui| {
-                let count = if stream_type == StreamType::Vod {
-                    app.vod_streams.len()
-                } else {
-                    app.series_streams.len()
-                };
-                ui.label(
-                    RichText::new(format!("{count} títulos"))
-                        .size(12.5)
-                        .color(pal.text_muted),
-                );
-                let sort_lbl = format!("↕ {}", app.config.data.settings.sort_mode.label());
-                if ui.small_button(sort_lbl).clicked() {
-                    app.config.data.settings.sort_mode = app.config.data.settings.sort_mode.next();
-                    app.config.save();
-                    app.reload_catalog_lists();
                 }
-            });
-            ui.add_space(4.0);
+            },
+        );
 
-            let items = if stream_type == StreamType::Vod {
-                app.vod_streams.clone()
-            } else {
-                app.series_streams.clone()
-            };
-            if let Some(clicked) = render_virtual_poster_grid(app, ui, pal, &items, stream_type.as_str()) {
-                open_item = Some(clicked);
-            }
-        });
+        ui.separator();
+
+        // Main right pane with EXACT allocated dimensions so clicks & scrolling never drift!
+        ui.allocate_ui_with_layout(
+            Vec2::new(right_w, total_h),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                // Inline Continue Watching shelf
+                let shelf = app
+                    .db
+                    .get_continue_watching(Some(stream_type), app.should_hide_adult(), 16);
+                if !shelf.is_empty() {
+                    ui.label(
+                        RichText::new(if stream_type == StreamType::Vod {
+                            "▶ Continuar Assistindo — Filmes"
+                        } else {
+                            "▶ Continuar Assistindo — Séries"
+                        })
+                        .strong()
+                        .size(14.5)
+                        .color(pal.accent),
+                    );
+                    ui.add_space(4.0);
+                    egui::ScrollArea::horizontal()
+                        .id_salt(("continue_shelf", stream_type.as_str()))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for entry in &shelf {
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(Vec2::new(136.0, 206.0), Sense::hover());
+                                    let resp = ui
+                                        .interact(
+                                            rect,
+                                            ui.make_persistent_id(("shelf_item", entry.item.key())),
+                                            Sense::click(),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand);
+                                    let p = ui.painter();
+                                    p.rect_filled(
+                                        rect,
+                                        Rounding::same(8.0),
+                                        if resp.hovered() { pal.bg_card_hover } else { pal.bg_card },
+                                    );
+                                    let img_r = Rect::from_min_size(rect.min, Vec2::new(136.0, 158.0));
+                                    if let Some(tex) = app.artwork.get_or_request(
+                                        &entry.item.key(),
+                                        &entry.item.icon_url,
+                                        &entry.item.name,
+                                        entry.item.stream_type,
+                                        240,
+                                    ) {
+                                        p.image(
+                                            tex.id(),
+                                            img_r,
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                            Color32::WHITE,
+                                        );
+                                    } else {
+                                        paint_monogram(ui, img_r, &entry.item.name, true, 8.0);
+                                    }
+                                    let bar_r = Rect::from_min_size(
+                                        Pos2::new(rect.left() + 6.0, img_r.bottom() - 8.0),
+                                        Vec2::new(rect.width() - 12.0, 4.0),
+                                    );
+                                    progress_bar_slim(ui, bar_r, entry.progress_ratio(), pal.accent);
+
+                                    p.with_clip_rect(rect.shrink(4.0)).text(
+                                        Pos2::new(rect.left() + 6.0, rect.bottom() - 28.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        &entry.item.name,
+                                        FontId::proportional(11.5),
+                                        pal.text_primary,
+                                    );
+                                    if !entry.subtitle_label.is_empty() {
+                                        p.with_clip_rect(rect.shrink(4.0)).text(
+                                            Pos2::new(rect.left() + 6.0, rect.bottom() - 13.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            &entry.subtitle_label,
+                                            FontId::proportional(10.5),
+                                            pal.accent,
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        open_item = Some(entry.item.clone());
+                                    }
+                                    resp.context_menu(|ui| {
+                                        if ui.button("✕ Remover de Continuar Assistindo").clicked() {
+                                            remove_continue = Some((
+                                                entry.item.stream_id.clone(),
+                                                entry.item.stream_type,
+                                            ));
+                                            ui.close_menu();
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                    ui.add_space(6.0);
+                    ui.separator();
+                }
+
+                // Filter & Sort Toolbar for this tab
+                let mut filtered_items = if stream_type == StreamType::Vod {
+                    app.vod_streams.clone()
+                } else {
+                    app.series_streams.clone()
+                };
+                let tab_q = normalize_search_text(&app.tab_filter_query);
+                if !tab_q.is_empty() {
+                    filtered_items.retain(|i| normalize_search_text(&i.name).contains(&tab_q));
+                }
+
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.tab_filter_query)
+                            .desired_width(220.0)
+                            .hint_text(if stream_type == StreamType::Vod {
+                                "Filtrar filmes nesta aba..."
+                            } else {
+                                "Filtrar séries nesta aba..."
+                            }),
+                    );
+                    if !app.tab_filter_query.is_empty() && ui.small_button("✕").clicked() {
+                        app.tab_filter_query.clear();
+                    }
+                    ui.label(
+                        RichText::new(format!("{} títulos", filtered_items.len()))
+                            .size(12.5)
+                            .color(pal.text_muted),
+                    );
+                    let sort_lbl = format!("↕ {}", app.config.data.settings.sort_mode.label());
+                    if ui.small_button(sort_lbl).clicked() {
+                        app.config.data.settings.sort_mode = app.config.data.settings.sort_mode.next();
+                        app.config.save();
+                        app.reload_catalog_lists();
+                    }
+                });
+                ui.add_space(4.0);
+
+                if let Some(clicked) =
+                    render_virtual_poster_grid(app, ui, pal, &filtered_items, stream_type.as_str())
+                {
+                    open_item = Some(clicked);
+                }
+            },
+        );
     });
 
     if let Some(cid) = select_cat {
@@ -824,7 +1200,7 @@ pub fn render_favorites_or_continue(
     is_continue: bool,
 ) {
     if is_continue {
-        ui.label(RichText::new("⏯ Continuar Assistindo").heading().strong().color(pal.text_primary));
+        ui.label(RichText::new("▶ Continuar Assistindo").heading().strong().color(pal.text_primary));
         ui.separator();
         let entries = app
             .db
@@ -844,7 +1220,12 @@ pub fn render_favorites_or_continue(
         let favs = app.db.get_favorites(app.should_hide_adult());
         if favs.is_empty() {
             ui.add_space(36.0);
-            ui.label(RichText::new("Nenhum favorito ainda. Clique com o botão direito em qualquer canal ou abra um título para favoritar.").color(pal.text_muted));
+            ui.label(
+                RichText::new(
+                    "Nenhum favorito ainda. Clique com o botão direito em qualquer canal ou abra um título para favoritar.",
+                )
+                .color(pal.text_muted),
+            );
             return;
         }
         if let Some(clicked) = render_virtual_poster_grid(app, ui, pal, &favs, "favorites_grid") {
@@ -857,7 +1238,7 @@ pub fn render_global_search_results(app: &mut WelingtonIptvApp, ui: &mut Ui, pal
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(format!(
-                "🔍 Resultados Globais para \"{}\" ({} encontrados)",
+                "Resultados Globais para \"{}\" ({} encontrados)",
                 app.global_search_query,
                 app.global_search_results.len()
             ))
@@ -893,110 +1274,155 @@ fn render_virtual_poster_grid(
 
     let card_w = 152.0f32;
     let card_h = 242.0f32;
-    let spacing = 10.0f32;
-    let avail_w = ui.available_width().max(card_w + 10.0);
-    let cols = ((avail_w + spacing) / (card_w + spacing)).floor().max(1.0) as usize;
+    let h_gap = ui.spacing().item_spacing.x;
+    let avail_w = (ui.available_width() - 14.0).max(card_w + 8.0);
+    let cols = ((avail_w + h_gap) / (card_w + h_gap)).floor().max(1.0) as usize;
     let total_rows = items.len().div_ceil(cols);
 
     let mut clicked_item: Option<StreamItem> = None;
+    let mut toggle_fav_item: Option<StreamItem> = None;
 
+    // Pass exact card_h as row_height_sans_spacing (egui adds item_spacing.y automatically!)
     egui::ScrollArea::vertical()
         .id_salt(("poster_grid", salt))
         .auto_shrink([false, false])
-        .show_rows(ui, card_h + spacing, total_rows, |ui, row_range| {
+        .show_rows(ui, card_h, total_rows, |ui, row_range| {
             for row in row_range {
-                ui.horizontal(|ui| {
-                    let start = row * cols;
-                    let end = (start + cols).min(items.len());
-                    for item in &items[start..end] {
-                        let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                        let p = ui.painter();
-                        p.rect_filled(
-                            rect,
-                            Rounding::same(10.0),
-                            if resp.hovered() { pal.bg_card_hover } else { pal.bg_card },
-                        );
-                        if resp.hovered() {
-                            p.rect_stroke(rect, Rounding::same(10.0), Stroke::new(1.5_f32, pal.accent));
-                        }
+                ui.push_id(row, |ui| {
+                    ui.horizontal(|ui| {
+                        let start = row * cols;
+                        let end = (start + cols).min(items.len());
+                        for item in &items[start..end] {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
+                            let resp = ui
+                                .interact(
+                                    rect,
+                                    ui.make_persistent_id(("card", salt, item.stream_type.as_str(), &item.stream_id)),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand);
 
-                        let img_rect = Rect::from_min_size(rect.min, Vec2::new(card_w, 196.0));
-                        if let Some(tex) = app.artwork.get_or_request(
-                            &item.key(),
-                            &item.icon_url,
-                            &item.name,
-                            item.stream_type,
-                            260,
-                        ) {
-                            p.image(
-                                tex.id(),
-                                img_rect,
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
+                            let p = ui.painter();
+                            p.rect_filled(
+                                rect,
+                                Rounding::same(10.0),
+                                if resp.hovered() { pal.bg_card_hover } else { pal.bg_card },
                             );
-                        } else {
-                            paint_monogram(ui, img_rect, &item.name, item.stream_type != StreamType::Live, 10.0);
-                        }
+                            if resp.hovered() {
+                                p.rect_stroke(rect, Rounding::same(10.0), Stroke::new(1.5_f32, pal.accent));
+                            }
 
-                        // Type badge top-left
-                        let type_pill = Rect::from_min_size(
-                            Pos2::new(rect.left() + 6.0, rect.top() + 6.0),
-                            Vec2::new(48.0, 18.0),
-                        );
-                        p.rect_filled(type_pill, Rounding::same(4.0), Color32::from_rgba_unmultiplied(8, 14, 28, 200));
-                        p.text(
-                            type_pill.center(),
-                            egui::Align2::CENTER_CENTER,
-                            item.stream_type.label_pt(),
-                            FontId::proportional(10.0),
-                            pal.accent,
-                        );
+                            let img_rect = Rect::from_min_size(rect.min, Vec2::new(card_w, 196.0));
+                            if let Some(tex) = app.artwork.get_or_request(
+                                &item.key(),
+                                &item.icon_url,
+                                &item.name,
+                                item.stream_type,
+                                260,
+                            ) {
+                                p.image(
+                                    tex.id(),
+                                    img_rect,
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            } else {
+                                paint_monogram(
+                                    ui,
+                                    img_rect,
+                                    &item.name,
+                                    item.stream_type != StreamType::Live,
+                                    10.0,
+                                );
+                            }
 
-                        // Rating or Favorite badge top-right
-                        if item.is_favorite {
+                            let type_pill = Rect::from_min_size(
+                                Pos2::new(rect.left() + 6.0, rect.top() + 6.0),
+                                Vec2::new(48.0, 18.0),
+                            );
+                            p.rect_filled(
+                                type_pill,
+                                Rounding::same(4.0),
+                                Color32::from_rgba_unmultiplied(8, 14, 28, 200),
+                            );
                             p.text(
-                                Pos2::new(rect.right() - 14.0, rect.top() + 14.0),
+                                type_pill.center(),
                                 egui::Align2::CENTER_CENTER,
-                                "★",
-                                FontId::proportional(15.0),
-                                pal.gold,
-                            );
-                        } else if !item.rating.is_empty() && item.rating != "0" {
-                            let r_pill = Rect::from_min_size(
-                                Pos2::new(rect.right() - 42.0, rect.top() + 6.0),
-                                Vec2::new(36.0, 18.0),
-                            );
-                            p.rect_filled(r_pill, Rounding::same(4.0), Color32::from_rgba_unmultiplied(8, 14, 28, 205));
-                            p.text(
-                                r_pill.center(),
-                                egui::Align2::CENTER_CENTER,
-                                format!("★{}", item.rating.chars().take(3).collect::<String>()),
+                                item.stream_type.label_pt(),
                                 FontId::proportional(10.0),
-                                pal.gold,
+                                pal.accent,
                             );
-                        }
 
-                        // Title at bottom
-                        let title_r = Rect::from_min_max(
-                            Pos2::new(rect.left() + 6.0, img_rect.bottom() + 4.0),
-                            Pos2::new(rect.right() - 6.0, rect.bottom() - 4.0),
-                        );
-                        p.with_clip_rect(title_r).text(
-                            Pos2::new(title_r.left(), title_r.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            &item.name,
-                            FontId::proportional(12.0),
-                            pal.text_primary,
-                        );
+                            if item.is_favorite {
+                                p.text(
+                                    Pos2::new(rect.right() - 14.0, rect.top() + 14.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    "★",
+                                    FontId::proportional(15.0),
+                                    pal.gold,
+                                );
+                            } else if !item.rating.is_empty() && item.rating != "0" {
+                                let r_pill = Rect::from_min_size(
+                                    Pos2::new(rect.right() - 42.0, rect.top() + 6.0),
+                                    Vec2::new(36.0, 18.0),
+                                );
+                                p.rect_filled(
+                                    r_pill,
+                                    Rounding::same(4.0),
+                                    Color32::from_rgba_unmultiplied(8, 14, 28, 205),
+                                );
+                                p.text(
+                                    r_pill.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("★{}", item.rating.chars().take(3).collect::<String>()),
+                                    FontId::proportional(10.0),
+                                    pal.gold,
+                                );
+                            }
 
-                        if resp.clicked() {
-                            clicked_item = Some(item.clone());
+                            let title_r = Rect::from_min_max(
+                                Pos2::new(rect.left() + 6.0, img_rect.bottom() + 4.0),
+                                Pos2::new(rect.right() - 6.0, rect.bottom() - 4.0),
+                            );
+                            p.with_clip_rect(title_r).text(
+                                Pos2::new(title_r.left(), title_r.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                &item.name,
+                                FontId::proportional(12.0),
+                                pal.text_primary,
+                            );
+
+                            if resp.clicked() {
+                                clicked_item = Some(item.clone());
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Abrir").clicked() {
+                                    clicked_item = Some(item.clone());
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .button(if item.is_favorite {
+                                        "☆ Remover dos Favoritos"
+                                    } else {
+                                        "★ Adicionar aos Favoritos"
+                                    })
+                                    .clicked()
+                                {
+                                    toggle_fav_item = Some(item.clone());
+                                    ui.close_menu();
+                                }
+                            });
                         }
-                    }
+                    });
                 });
             }
         });
+
+    if let Some(fav) = toggle_fav_item {
+        app.db.toggle_favorite(&fav.stream_id, fav.stream_type);
+        app.reload_catalog_lists();
+    }
 
     clicked_item
 }

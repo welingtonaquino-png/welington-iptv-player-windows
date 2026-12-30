@@ -109,6 +109,15 @@ pub struct AppSettings {
     pub external_player_path: String,
     pub window_width: f32,
     pub window_height: f32,
+    pub deinterlace: bool,
+    pub brightness: i32,
+    pub contrast: i32,
+    pub saturation: i32,
+    pub sharpen: f32,
+    pub cat_panel_width: f32,
+    pub preview_panel_width: f32,
+    pub categories_collapsed: bool,
+    pub mute_on_minimize: bool,
 }
 
 impl Default for AppSettings {
@@ -141,6 +150,15 @@ impl Default for AppSettings {
             external_player_path: String::new(),
             window_width: 1280.0,
             window_height: 760.0,
+            deinterlace: false,
+            brightness: 0,
+            contrast: 0,
+            saturation: 0,
+            sharpen: 0.0,
+            cat_panel_width: 225.0,
+            preview_panel_width: 440.0,
+            categories_collapsed: false,
+            mute_on_minimize: false,
         }
     }
 }

@@ -16,6 +16,8 @@ pub struct PortablePaths {
     pub subs_cache_dir: PathBuf,
     pub crash_logs_dir: PathBuf,
     pub updates_dir: PathBuf,
+    pub recordings_dir: PathBuf,
+    pub screenshots_dir: PathBuf,
     pub is_portable_mode: bool,
 }
 
@@ -50,6 +52,8 @@ impl PortablePaths {
         let subs_cache_dir = cache_dir.join("subs");
         let crash_logs_dir = data_dir.join("crash_logs");
         let updates_dir = data_dir.join("updates");
+        let recordings_dir = data_dir.join("gravacoes");
+        let screenshots_dir = data_dir.join("screenshots");
 
         for dir in [
             &data_dir,
@@ -59,6 +63,8 @@ impl PortablePaths {
             &subs_cache_dir,
             &crash_logs_dir,
             &updates_dir,
+            &recordings_dir,
+            &screenshots_dir,
         ] {
             let _ = fs::create_dir_all(dir);
         }
@@ -72,6 +78,8 @@ impl PortablePaths {
             subs_cache_dir,
             crash_logs_dir,
             updates_dir,
+            recordings_dir,
+            screenshots_dir,
             is_portable_mode,
         }
     }

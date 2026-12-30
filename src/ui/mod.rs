@@ -33,12 +33,16 @@ use crate::subtitles::{
 use crate::ui::dialogs::PinDialogMode;
 use crate::ui::login::LoginTab;
 use crate::ui::settings::SettingsSection;
-use crate::ui::theme::apply_egui_theme;
+use crate::ui::theme::{apply_egui_theme, install_windows_native_fonts};
 use crate::updater::{check_github_update, download_and_stage_portable_update};
 use crate::xmltv::XmltvEngine;
 use crate::xtream::XtreamClient;
-use chrono::Utc;
-use egui::{Align2, Area, Color32, Context, Id, Key, Order, RichText, Rounding, Stroke, TextureHandle, TextureOptions, Vec2};
+use chrono::{Local, Utc};
+use egui::{
+    Align2, Area, Color32, Context, Id, Key, Order, RichText, Rounding, Stroke, TextureHandle,
+    TextureOptions, Vec2,
+};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -82,6 +86,7 @@ enum BgEvent {
     },
     VodInfoLoaded(String, VodInfo),
     SeriesInfoLoaded(String, Result<SeriesInfo, String>),
+    ShortEpgLoaded(String, EpgNowNext),
     FullDayEpgLoaded(String, Vec<EpgProgram>),
     OnlineSubsLoaded(Result<Vec<OnlineSubtitleHit>, String>),
     ExternalSubDownloaded(Result<PathBuf, String>),
@@ -120,6 +125,10 @@ pub struct WelingtonIptvApp {
     pub active_tab: MainTab,
     pub show_hidden_categories: bool,
     pub parental_session_unlocked: bool,
+    pub theater_mode: bool,
+    pub focus_search_requested: bool,
+    pub cat_filter_query: String,
+    pub tab_filter_query: String,
 
     // Catalog lists
     pub live_total_count: usize,
@@ -135,11 +144,16 @@ pub struct WelingtonIptvApp {
     pub global_search_query: String,
     pub global_search_results: Vec<StreamItem>,
 
+    // On-demand Xtream short EPG fallback cache (for PPV/sports channels missing in XMLTV)
+    short_epg_cache: HashMap<String, EpgNowNext>,
+    short_epg_requested: std::collections::HashSet<String>,
+
     // Detail screens
     pub selected_vod_item: Option<StreamItem>,
     pub selected_vod_info: Option<VodInfo>,
     pub selected_series_item: Option<StreamItem>,
     pub selected_series_info: Option<SeriesInfo>,
+    pub selected_series_error: Option<String>,
     pub selected_season: i32,
 
     // Playback & Fullscreen HUD state
@@ -148,6 +162,9 @@ pub struct WelingtonIptvApp {
     pub cached_tracks: Vec<MediaTrack>,
     pub is_fullscreen: bool,
     pub mini_always_on_top: bool,
+    pub is_recording: bool,
+    pub current_recording_path: Option<PathBuf>,
+    was_minimized_muted: bool,
     pub fs_hud_visible: bool,
     pub fs_hud_last_touch: Instant,
     pub fs_show_mini_guide: bool,
@@ -161,6 +178,7 @@ pub struct WelingtonIptvApp {
     pub next_episode_countdown: Option<(usize, i32)>,
     pub next_ep_tick: Instant,
     pub sleep_timer_end_ms: Option<i64>,
+    pub sleep_close_app: bool,
 
     // Periodic timers
     last_stats_poll: Instant,
@@ -216,6 +234,8 @@ pub struct WelingtonIptvApp {
 
 impl WelingtonIptvApp {
     pub fn new(cc: &eframe::CreationContext<'_>, paths: PortablePaths) -> Self {
+        install_windows_native_fonts(&cc.egui_ctx);
+
         let config = ConfigStore::load(&paths);
         let active_id = config.data.active_profile_id.clone();
         let db = IptvDatabase::open(&paths.db_file_for_profile(&active_id))
@@ -235,26 +255,10 @@ impl WelingtonIptvApp {
         let (lc, vc, sc) = db.catalog_counts();
         let show_login_screen = !has_creds || (lc + vc + sc == 0);
 
-        let login_server = if !creds.is_m3u() {
-            creds.server_url.clone()
-        } else {
-            String::new()
-        };
-        let login_user = if !creds.is_m3u() {
-            creds.username.clone()
-        } else {
-            String::new()
-        };
-        let login_pass = if !creds.is_m3u() {
-            creds.password.clone()
-        } else {
-            String::new()
-        };
-        let login_m3u_url = if creds.is_m3u() {
-            creds.server_url.clone()
-        } else {
-            String::new()
-        };
+        let login_server = if !creds.is_m3u() { creds.server_url.clone() } else { String::new() };
+        let login_user = if !creds.is_m3u() { creds.username.clone() } else { String::new() };
+        let login_pass = if !creds.is_m3u() { creds.password.clone() } else { String::new() };
+        let login_m3u_url = if creds.is_m3u() { creds.server_url.clone() } else { String::new() };
 
         let mut app = Self {
             paths,
@@ -280,6 +284,10 @@ impl WelingtonIptvApp {
             active_tab: MainTab::Live,
             show_hidden_categories: false,
             parental_session_unlocked: false,
+            theater_mode: false,
+            focus_search_requested: false,
+            cat_filter_query: String::new(),
+            tab_filter_query: String::new(),
             live_total_count: 0,
             live_categories: Vec::new(),
             vod_categories: Vec::new(),
@@ -292,16 +300,22 @@ impl WelingtonIptvApp {
             series_streams: Vec::new(),
             global_search_query: String::new(),
             global_search_results: Vec::new(),
+            short_epg_cache: HashMap::new(),
+            short_epg_requested: std::collections::HashSet::new(),
             selected_vod_item: None,
             selected_vod_info: None,
             selected_series_item: None,
             selected_series_info: None,
+            selected_series_error: None,
             selected_season: 1,
             playback: None,
             stats: PlaybackStats::default(),
             cached_tracks: Vec::new(),
             is_fullscreen: false,
             mini_always_on_top: false,
+            is_recording: false,
+            current_recording_path: None,
+            was_minimized_muted: false,
             fs_hud_visible: true,
             fs_hud_last_touch: Instant::now(),
             fs_show_mini_guide: false,
@@ -315,6 +329,7 @@ impl WelingtonIptvApp {
             next_episode_countdown: None,
             next_ep_tick: Instant::now(),
             sleep_timer_end_ms: None,
+            sleep_close_app: false,
             last_stats_poll: Instant::now(),
             last_reminder_check: Instant::now(),
             last_bg_epg_check: Instant::now(),
@@ -364,7 +379,6 @@ impl WelingtonIptvApp {
 
         app.reload_catalog_lists();
 
-        // Background startup tasks: XMLTV EPG warm-up, silent 24h sync, OTA check, auto-start last channel
         if app.config.data.settings.external_epg_enabled {
             app.refresh_epg_if_needed(false);
         }
@@ -396,6 +410,17 @@ impl WelingtonIptvApp {
         app
     }
 
+    pub fn select_main_tab(&mut self, tab: MainTab) {
+        self.active_tab = tab;
+        self.selected_vod_item = None;
+        self.selected_series_item = None;
+        self.selected_series_error = None;
+        self.global_search_query.clear();
+        self.tab_filter_query.clear();
+        self.cat_filter_query.clear();
+        self.reload_catalog_lists();
+    }
+
     pub fn should_hide_adult(&self) -> bool {
         let prof = self.config.active_profile();
         (prof.is_kids || prof.has_parental_pin()) && !self.parental_session_unlocked
@@ -419,7 +444,7 @@ impl WelingtonIptvApp {
         self.reload_live_streams();
 
         let sort = self.config.data.settings.sort_mode;
-        let empty = std::collections::HashMap::new();
+        let empty = HashMap::new();
         self.vod_streams = self.db.get_streams(
             StreamType::Vod,
             Some(&self.selected_vod_cat),
@@ -476,9 +501,12 @@ impl WelingtonIptvApp {
         self.parental_session_unlocked = false;
         self.selected_vod_item = None;
         self.selected_series_item = None;
+        self.selected_series_error = None;
         self.selected_live_cat = "ALL".to_string();
         self.selected_vod_cat = "ALL".to_string();
         self.selected_series_cat = "ALL".to_string();
+        self.short_epg_cache.clear();
+        self.short_epg_requested.clear();
         self.account_info = None;
         self.db = IptvDatabase::open(&self.paths.db_file_for_profile(profile_id))
             .unwrap_or_else(|_| IptvDatabase::open_in_memory().unwrap());
@@ -586,9 +614,38 @@ impl WelingtonIptvApp {
     }
 
     pub fn current_epg_for_channel(&self, ch: &StreamItem) -> EpgNowNext {
-        self.xmltv
-            .get_now_next(&ch.name, &ch.epg_channel_id)
+        if let Some(epg) = self.xmltv.get_now_next(&ch.name, &ch.epg_channel_id) {
+            return epg;
+        }
+        self.short_epg_cache
+            .get(&ch.stream_id)
+            .cloned()
             .unwrap_or_default()
+    }
+
+    fn ensure_short_epg_fallback(&mut self, ch: &StreamItem) {
+        if self.xmltv.get_now_next(&ch.name, &ch.epg_channel_id).is_some() {
+            return;
+        }
+        if self.short_epg_requested.contains(&ch.stream_id) {
+            return;
+        }
+        let creds = self.config.active_credentials();
+        if creds.is_m3u() || !creds.is_valid() {
+            return;
+        }
+        self.short_epg_requested.insert(ch.stream_id.clone());
+        let sid = ch.stream_id.clone();
+        let tx = self.bg_tx.clone();
+        let accept_tls = self.config.data.settings.accept_invalid_tls_for_iptv;
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let mut client = XtreamClient::new(accept_tls);
+            if let Some(epg) = client.fetch_short_epg(&creds, &sid) {
+                let _ = tx.send(BgEvent::ShortEpgLoaded(sid, epg));
+                ctx.request_repaint();
+            }
+        });
     }
 
     pub fn open_full_day_epg(&mut self, ch: StreamItem) {
@@ -622,6 +679,7 @@ impl WelingtonIptvApp {
 
     pub fn open_vod_details(&mut self, item: StreamItem) {
         self.selected_series_item = None;
+        self.selected_series_error = None;
         self.selected_vod_item = Some(item.clone());
         self.selected_vod_info = None;
         let creds = self.config.active_credentials();
@@ -640,6 +698,7 @@ impl WelingtonIptvApp {
         self.selected_vod_item = None;
         self.selected_series_item = Some(item.clone());
         self.selected_series_info = None;
+        self.selected_series_error = None;
         self.selected_season = 1;
         let creds = self.config.active_credentials();
         let tx = self.bg_tx.clone();
@@ -660,6 +719,10 @@ impl WelingtonIptvApp {
             }
         }
         self.save_current_watch_checkpoint();
+        self.is_recording = false;
+        self.current_recording_path = None;
+        self.ensure_short_epg_fallback(&ch);
+
         let creds = self.config.active_credentials();
         let use_hls = self.config.data.settings.prefer_hls_live;
         let url = creds.build_stream_url(&ch, use_hls);
@@ -694,6 +757,8 @@ impl WelingtonIptvApp {
 
     pub fn play_catchup_program(&mut self, ch: StreamItem, prog: EpgProgram) {
         self.save_current_watch_checkpoint();
+        self.is_recording = false;
+        self.current_recording_path = None;
         let creds = self.config.active_credentials();
         let use_hls = self.config.data.settings.prefer_hls_live;
         let url = creds.build_timeshift_url(&ch.stream_id, prog.start_ms, prog.end_ms, use_hls);
@@ -724,6 +789,8 @@ impl WelingtonIptvApp {
 
     pub fn play_vod_movie(&mut self, item: StreamItem, start_pos_ms: i64) {
         self.save_current_watch_checkpoint();
+        self.is_recording = false;
+        self.current_recording_path = None;
         let creds = self.config.active_credentials();
         let url = creds.build_vod_url(&item.stream_id, &item.container_extension);
         self.next_episode_countdown = None;
@@ -760,6 +827,8 @@ impl WelingtonIptvApp {
             return;
         };
         self.save_current_watch_checkpoint();
+        self.is_recording = false;
+        self.current_recording_path = None;
         let creds = self.config.active_credentials();
         let url = creds.build_episode_url(&ep.id, &ep.container_extension);
         let start_ms = if from_start {
@@ -768,7 +837,7 @@ impl WelingtonIptvApp {
             self.db.get_saved_position_ms(&ep.id, StreamType::Series)
         };
         self.next_episode_countdown = None;
-        let label = format!("T{} • E{:02} — {}", ep.season, ep.episode_num, ep.title);
+        let label = format!("T{} E{:02} — {}", ep.season, ep.episode_num, ep.title);
         self.playback = Some(ActivePlayback {
             display_title: format!("{} — T{} E{:02}", series_info.name, ep.season, ep.episode_num),
             subtitle_info: label,
@@ -807,6 +876,11 @@ impl WelingtonIptvApp {
 
     pub fn stop_playback(&mut self) {
         self.save_current_watch_checkpoint();
+        if self.is_recording {
+            self.mpv.stop_recording();
+            self.is_recording = false;
+            self.current_recording_path = None;
+        }
         self.mpv.stop();
         self.playback = None;
         self.next_episode_countdown = None;
@@ -815,6 +889,105 @@ impl WelingtonIptvApp {
         self.fs_show_episode_drawer = false;
         self.fs_show_audio_menu = false;
         self.fs_show_more_menu = false;
+    }
+
+    pub fn toggle_recording(&mut self) {
+        if self.is_recording {
+            self.mpv.stop_recording();
+            self.is_recording = false;
+            if let Some(p) = self.current_recording_path.take() {
+                self.show_toast(&format!(
+                    "Gravação salva em: {}",
+                    p.file_name().and_then(|n| n.to_str()).unwrap_or("gravacoes")
+                ));
+            }
+            return;
+        }
+        let Some(pb) = &self.playback else {
+            self.show_toast("Inicie um canal ou vídeo antes de gravar.");
+            return;
+        };
+        let safe_name: String = pb
+            .display_title
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '_' })
+            .take(36)
+            .collect();
+        let ts = Local::now().format("%Y%m%d_%H%M%S");
+        let path = self.paths.recordings_dir.join(format!("{safe_name}_{ts}.ts"));
+        let _ = std::fs::create_dir_all(&self.paths.recordings_dir);
+        self.mpv.start_recording(&path);
+        self.is_recording = true;
+        self.current_recording_path = Some(path);
+        self.show_toast("Gravação DVR iniciada em ./data/gravacoes/");
+    }
+
+    pub fn take_screenshot(&mut self) {
+        let Some(pb) = &self.playback else {
+            self.show_toast("Nenhum vídeo ativo para capturar.");
+            return;
+        };
+        let safe_name: String = pb
+            .display_title
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '_' })
+            .take(30)
+            .collect();
+        let ts = Local::now().format("%Y%m%d_%H%M%S");
+        let _ = std::fs::create_dir_all(&self.paths.screenshots_dir);
+        let path = self.paths.screenshots_dir.join(format!("{safe_name}_{ts}.png"));
+        self.mpv.save_screenshot(&path);
+        self.show_toast("Captura salva em ./data/screenshots/");
+    }
+
+    pub fn export_backup_json(&mut self) {
+        let sync_data = self.db.export_sync_json();
+        let backup = serde_json::json!({
+            "app": "WelingtonIPTV-Windows",
+            "version": crate::model::APP_VERSION,
+            "exportedAt": Utc::now().to_rfc3339(),
+            "config": self.config.data,
+            "activeProfileSyncData": sync_data
+        });
+        let Ok(pretty) = serde_json::to_string_pretty(&backup) else {
+            return;
+        };
+
+        let target = pick_backup_save_path(&self.paths.data_dir);
+        if let Some(path) = target {
+            match std::fs::write(&path, pretty.as_bytes()) {
+                Ok(()) => self.show_toast(&format!("Backup salvo em {}", path.display())),
+                Err(e) => self.show_toast(&format!("Erro ao salvar backup: {e}")),
+            }
+        }
+    }
+
+    pub fn import_backup_json(&mut self) {
+        let Some(path) = pick_backup_open_path(&self.paths.data_dir) else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            self.show_toast("Não foi possível ler o arquivo de backup.");
+            return;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+            self.show_toast("Arquivo de backup JSON inválido.");
+            return;
+        };
+        let mut msg = Vec::new();
+        if let Some(sync_val) = val.get("activeProfileSyncData") {
+            let n = self.db.import_sync_json(sync_val);
+            msg.push(format!("{n} favoritos/históricos"));
+        }
+        if let Some(cfg_val) = val.get("config") {
+            if let Ok(parsed) = serde_json::from_value::<crate::config::AppConfigData>(cfg_val.clone()) {
+                self.config.data.settings = parsed.settings;
+                self.config.save();
+                msg.push("configurações".to_string());
+            }
+        }
+        self.reload_catalog_lists();
+        self.show_toast(&format!("Backup restaurado: {}", msg.join(" e ")));
     }
 
     pub fn enter_fullscreen(&mut self, ctx: &Context) {
@@ -833,7 +1006,6 @@ impl WelingtonIptvApp {
         self.fs_show_audio_menu = false;
         self.fs_show_more_menu = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        // If playing VOD/Series/Catchup, exit stops playback cleanly and saves checkpoint
         let is_live = self
             .playback
             .as_ref()
@@ -853,17 +1025,19 @@ impl WelingtonIptvApp {
         self.config.save();
         if self.mini_always_on_top {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(520.0, 300.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(500.0, 282.0)));
             if self.playback.is_some() {
                 self.is_fullscreen = true;
             }
-            self.show_toast("Modo Mini-Player Sempre no Topo ativado (tecla T para voltar)");
+            self.show_toast("Mini-PiP sem bordas ativado — arraste pelo vídeo (tecla T para restaurar)");
         } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
-                self.config.data.settings.window_width.max(1100.0),
-                self.config.data.settings.window_height.max(700.0),
+                self.config.data.settings.window_width.max(1180.0),
+                self.config.data.settings.window_height.max(720.0),
             )));
             self.is_fullscreen = false;
         }
@@ -944,7 +1118,7 @@ impl WelingtonIptvApp {
     pub fn adjust_volume(&mut self, delta: f32) {
         let next = self.config.data.settings.volume + delta;
         self.set_volume(next);
-        self.show_toast(&format!("🔊 Volume: {:.0}%", self.config.data.settings.volume));
+        self.show_toast(&format!("Volume: {:.0}%", self.config.data.settings.volume));
     }
 
     pub fn toggle_mute(&mut self) {
@@ -1055,7 +1229,7 @@ impl WelingtonIptvApp {
             self.mpv.set_paused(true);
             self.show_toast("Aberto no player externo!");
         } else {
-            self.show_toast("Configure o caminho de vlc.exe ou mpv.exe em ⚙ Config → Player & Áudio.");
+            self.show_toast("Configure o caminho de vlc.exe ou mpv.exe em Config -> Player & Áudio.");
         }
     }
 
@@ -1118,6 +1292,36 @@ impl WelingtonIptvApp {
         });
     }
 
+    fn handle_dropped_files(&mut self, ctx: &Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            let Some(path) = f.path else {
+                continue;
+            };
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let path_str = path.to_string_lossy().into_owned();
+            match ext.as_str() {
+                "srt" | "ass" | "vtt" | "sub" => {
+                    if self.playback.is_some() {
+                        self.load_external_subtitle(&path_str);
+                    } else {
+                        self.show_toast("Inicie um vídeo antes de arrastar uma legenda.");
+                    }
+                }
+                "m3u" | "m3u8" => {
+                    let creds = Credentials::for_m3u(&path_str);
+                    self.start_login_and_sync(creds);
+                    self.show_toast("Importando playlist M3U arrastada...");
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn save_current_watch_checkpoint(&mut self) {
         let Some(pb) = &self.playback else {
             return;
@@ -1132,7 +1336,7 @@ impl WelingtonIptvApp {
         }
         if let (Some(series), Some(idx)) = (&pb.series_info, pb.episode_index) {
             if let Some(ep) = series.episodes.get(idx) {
-                let lbl = format!("T{} • E{:02}", ep.season, ep.episode_num);
+                let lbl = format!("T{} E{:02}", ep.season, ep.episode_num);
                 self.db.save_watch_progress(
                     &ep.id,
                     StreamType::Series,
@@ -1192,7 +1396,6 @@ impl WelingtonIptvApp {
             return;
         };
 
-        // Catch-up fallback URL (streaming/timeshift.php) on first error
         if pb.is_catchup {
             if let Some(fb) = pb.fallback_url.take() {
                 pb.current_url = fb.clone();
@@ -1214,7 +1417,7 @@ impl WelingtonIptvApp {
                 ""
             };
             pb.status_banner = Some(format!(
-                "{reason} • Reconectando ({}/{}) em {:.1}s{proto}...",
+                "{reason} | Reconectando ({}/{}) em {:.1}s{proto}...",
                 step.attempt,
                 step.max_attempts,
                 step.delay_ms as f64 / 1000.0
@@ -1222,7 +1425,7 @@ impl WelingtonIptvApp {
             pb.reconnect_due_ms = Some(Utc::now().timestamp_millis() + step.delay_ms as i64);
         } else {
             pb.status_banner = Some(format!(
-                "{reason} • Falha após tentativas automáticas. Clique em Reconectar."
+                "{reason} | Falha após tentativas automáticas. Clique em Reconectar."
             ));
             pb.reconnect_due_ms = None;
         }
@@ -1277,10 +1480,19 @@ impl WelingtonIptvApp {
                 BgEvent::SeriesInfoLoaded(id, res) => {
                     if self.selected_series_item.as_ref().map(|i| i.stream_id.as_str()) == Some(&id) {
                         match res {
-                            Ok(info) => self.selected_series_info = Some(info),
-                            Err(e) => self.show_toast(&format!("Erro carregando série: {e}")),
+                            Ok(info) => {
+                                self.selected_series_error = None;
+                                self.selected_series_info = Some(info);
+                            }
+                            Err(e) => {
+                                self.selected_series_error = Some(e.clone());
+                                self.show_toast(&format!("Erro carregando série: {e}"));
+                            }
                         }
                     }
+                }
+                BgEvent::ShortEpgLoaded(sid, epg) => {
+                    self.short_epg_cache.insert(sid, epg);
                 }
                 BgEvent::FullDayEpgLoaded(ch_id, progs) => {
                     if self.epg_dialog_channel.as_ref().map(|c| c.stream_id.as_str()) == Some(&ch_id) {
@@ -1345,7 +1557,6 @@ impl WelingtonIptvApp {
             }
         }
 
-        // Poll local QR pairing server for incoming payloads from Android phone/TV
         let incoming = self
             .pairing_server
             .as_ref()
@@ -1371,12 +1582,24 @@ impl WelingtonIptvApp {
             self.reload_catalog_lists();
         }
         if !msg.is_empty() {
-            self.show_toast(&format!("Pareamento Wi-Fi: {}", msg.join(" • ")));
+            self.show_toast(&format!("Pareamento Wi-Fi: {}", msg.join(" | ")));
         }
     }
 
     fn poll_playback_and_timers(&mut self, ctx: &Context) {
         let now_ms = Utc::now().timestamp_millis();
+
+        // Auto-mute on Windows minimize if enabled
+        if self.config.data.settings.mute_on_minimize {
+            let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+            if minimized && !self.was_minimized_muted && !self.config.data.settings.muted {
+                self.was_minimized_muted = true;
+                self.mpv.set_muted(true);
+            } else if !minimized && self.was_minimized_muted {
+                self.was_minimized_muted = false;
+                self.mpv.set_muted(self.config.data.settings.muted);
+            }
+        }
 
         // 1. Drain libmpv events
         let events = self.mpv.poll_events();
@@ -1417,7 +1640,6 @@ impl WelingtonIptvApp {
             self.last_stats_poll = Instant::now();
             self.stats = self.mpv.poll_stats();
 
-            // Check scheduled reconnect due
             let reconnect_url = self.playback.as_ref().and_then(|pb| {
                 pb.reconnect_due_ms
                     .filter(|&due| now_ms >= due)
@@ -1450,11 +1672,14 @@ impl WelingtonIptvApp {
                 }
             }
 
-            // Periodic 15-second watch checkpoint for Movies & Series
             let should_checkpoint = self
                 .playback
                 .as_ref()
-                .map(|pb| !pb.is_catchup && pb.item.stream_type != StreamType::Live && now_ms - pb.last_checkpoint_ms >= 15_000)
+                .map(|pb| {
+                    !pb.is_catchup
+                        && pb.item.stream_type != StreamType::Live
+                        && now_ms - pb.last_checkpoint_ms >= 15_000
+                })
                 .unwrap_or(false);
             if should_checkpoint && self.stats.playing {
                 self.save_current_watch_checkpoint();
@@ -1463,7 +1688,6 @@ impl WelingtonIptvApp {
                 }
             }
 
-            // Auto-hide fullscreen HUD after 4.5s of inactivity
             if self.is_fullscreen
                 && self.fs_hud_visible
                 && !self.fs_show_mini_guide
@@ -1511,7 +1735,11 @@ impl WelingtonIptvApp {
             if now_ms >= end_ms {
                 self.sleep_timer_end_ms = None;
                 self.stop_playback();
-                self.show_toast("💤 Sleep Timer concluído — reprodução pausada.");
+                if self.sleep_close_app {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    self.show_toast("Sleep Timer concluído — reprodução pausada.");
+                }
             }
         }
 
@@ -1524,7 +1752,7 @@ impl WelingtonIptvApp {
                     if let Some(ch) = self.db.get_stream_by_id(&rem.stream_id, StreamType::Live) {
                         self.play_live_channel(ch, true);
                         self.show_toast(&format!(
-                            "🔔 Troca automática: {} ({})",
+                            "Troca automática: {} ({})",
                             rem.program_title, rem.channel_name
                         ));
                     }
@@ -1559,7 +1787,7 @@ impl WelingtonIptvApp {
                 let next_label = series
                     .episodes
                     .get(next_idx)
-                    .map(|n| format!("Próx: T{} • E{:02}", n.season, n.episode_num))
+                    .map(|n| format!("Próx: T{} E{:02}", n.season, n.episode_num))
                     .unwrap_or_default();
                 self.db.on_series_episode_completed(
                     &series.series_id,
@@ -1579,12 +1807,52 @@ impl WelingtonIptvApp {
     }
 
     fn handle_keyboard_shortcuts(&mut self, ctx: &Context) {
-        if self.show_login_screen || ctx.wants_keyboard_input() {
+        if self.show_login_screen {
+            return;
+        }
+
+        // Ctrl+F focuses global search even from anywhere
+        let ctrl_f = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::F));
+        if ctrl_f && !self.is_fullscreen {
+            self.focus_search_requested = true;
+            return;
+        }
+
+        // Ctrl+1..6 switches main tabs
+        let ctrl_tab = ctx.input(|i| {
+            if !i.modifiers.ctrl {
+                return None;
+            }
+            if i.key_pressed(Key::Num1) {
+                Some(MainTab::Live)
+            } else if i.key_pressed(Key::Num2) {
+                Some(MainTab::EpgGuide)
+            } else if i.key_pressed(Key::Num3) {
+                Some(MainTab::Vod)
+            } else if i.key_pressed(Key::Num4) {
+                Some(MainTab::Series)
+            } else if i.key_pressed(Key::Num5) {
+                Some(MainTab::Favorites)
+            } else if i.key_pressed(Key::Num6) {
+                Some(MainTab::ContinueWatching)
+            } else {
+                None
+            }
+        });
+        if let Some(t) = ctrl_tab {
+            if !self.is_fullscreen {
+                self.select_main_tab(t);
+            }
+            return;
+        }
+
+        if ctx.wants_keyboard_input() {
             return;
         }
 
         let mut digit_pressed: Option<char> = None;
         let mut toggle_fs = false;
+        let mut toggle_theater = false;
         let mut escape = false;
         let mut play_pause = false;
         let mut zap_up = false;
@@ -1596,10 +1864,14 @@ impl WelingtonIptvApp {
         let mut toggle_info = false;
         let mut reconnect = false;
         let mut open_sleep = false;
+        let mut screenshot = false;
 
         ctx.input(|i| {
             if i.key_pressed(Key::F) {
                 toggle_fs = true;
+            }
+            if i.key_pressed(Key::W) {
+                toggle_theater = true;
             }
             if i.key_pressed(Key::Escape) {
                 escape = true;
@@ -1634,6 +1906,9 @@ impl WelingtonIptvApp {
             if i.key_pressed(Key::S) {
                 open_sleep = true;
             }
+            if i.key_pressed(Key::F12) {
+                screenshot = true;
+            }
             for (k, ch) in [
                 (Key::Num0, '0'),
                 (Key::Num1, '1'),
@@ -1653,16 +1928,23 @@ impl WelingtonIptvApp {
         });
 
         if escape {
-            if self.fs_show_mini_guide || self.fs_show_episode_drawer || self.fs_show_audio_menu || self.fs_show_more_menu {
+            if self.fs_show_mini_guide
+                || self.fs_show_episode_drawer
+                || self.fs_show_audio_menu
+                || self.fs_show_more_menu
+            {
                 self.fs_show_mini_guide = false;
                 self.fs_show_episode_drawer = false;
                 self.fs_show_audio_menu = false;
                 self.fs_show_more_menu = false;
+            } else if self.mini_always_on_top {
+                self.toggle_mini_always_on_top(ctx);
             } else if self.is_fullscreen {
                 self.exit_fullscreen(ctx);
             } else if self.selected_vod_item.is_some() || self.selected_series_item.is_some() {
                 self.selected_vod_item = None;
                 self.selected_series_item = None;
+                self.selected_series_error = None;
             }
         }
         if toggle_fs && self.playback.is_some() {
@@ -1671,6 +1953,9 @@ impl WelingtonIptvApp {
             } else {
                 self.enter_fullscreen(ctx);
             }
+        }
+        if toggle_theater && !self.is_fullscreen && self.active_tab == MainTab::Live {
+            self.theater_mode = !self.theater_mode;
         }
         if play_pause && self.playback.is_some() {
             self.mpv.toggle_pause();
@@ -1690,6 +1975,9 @@ impl WelingtonIptvApp {
         }
         if open_sleep {
             self.show_sleep_dialog = true;
+        }
+        if screenshot && self.playback.is_some() {
+            self.take_screenshot();
         }
 
         let is_live = self
@@ -1733,7 +2021,6 @@ impl eframe::App for WelingtonIptvApp {
             self.config.data.settings.font_scale,
         );
 
-        // Poll artwork textures & persist any newly discovered fallback URLs to SQLite
         let newly_resolved = self.artwork.poll(ctx);
         for (key, url) in newly_resolved {
             if let Some((t_str, sid)) = key.split_once(':') {
@@ -1741,6 +2028,7 @@ impl eframe::App for WelingtonIptvApp {
             }
         }
 
+        self.handle_dropped_files(ctx);
         self.process_background_events();
         self.poll_playback_and_timers(ctx);
         self.handle_keyboard_shortcuts(ctx);
@@ -1782,12 +2070,14 @@ impl eframe::App for WelingtonIptvApp {
                             ui.label(RichText::new(&self.sync_status_text).color(pal.accent));
                         });
                     }
-                    if !self.global_search_query.trim().is_empty() {
-                        home::render_global_search_results(self, ui, pal);
-                    } else if self.selected_vod_item.is_some() {
+                    // Details screens ALWAYS take priority over global search so clicking a searched
+                    // Movie or Series opens its page immediately!
+                    if self.selected_vod_item.is_some() {
                         details::render_vod_details(self, ui, pal);
                     } else if self.selected_series_item.is_some() {
                         details::render_series_details(self, ui, pal);
+                    } else if !self.global_search_query.trim().is_empty() {
+                        home::render_global_search_results(self, ui, pal);
                     } else {
                         match self.active_tab {
                             MainTab::Live => home::render_live_3zone(self, ui, pal),
@@ -1801,11 +2091,9 @@ impl eframe::App for WelingtonIptvApp {
                 });
         }
 
-        // Modals & Popups
         settings::render_settings_modal(self, ctx, pal);
         dialogs::render_all_dialogs(self, ctx, pal);
 
-        // Toast Banner
         if let Some((msg, at)) = &self.toast_text {
             if at.elapsed() < Duration::from_secs(4) {
                 Area::new(Id::new("app_toast_banner"))
@@ -1836,4 +2124,32 @@ impl eframe::App for WelingtonIptvApp {
         self.config.save();
         self.mpv.shutdown(gl);
     }
+}
+
+#[cfg(windows)]
+fn pick_backup_save_path(default_dir: &std::path::Path) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_directory(default_dir)
+        .set_file_name("welington_iptv_backup.json")
+        .add_filter("Backup JSON", &["json"])
+        .save_file()
+}
+
+#[cfg(not(windows))]
+fn pick_backup_save_path(default_dir: &std::path::Path) -> Option<PathBuf> {
+    Some(default_dir.join("welington_iptv_backup.json"))
+}
+
+#[cfg(windows)]
+fn pick_backup_open_path(default_dir: &std::path::Path) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_directory(default_dir)
+        .add_filter("Backup JSON", &["json"])
+        .pick_file()
+}
+
+#[cfg(not(windows))]
+fn pick_backup_open_path(default_dir: &std::path::Path) -> Option<PathBuf> {
+    let p = default_dir.join("welington_iptv_backup.json");
+    p.exists().then_some(p)
 }

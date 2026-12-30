@@ -127,14 +127,18 @@ jobs:
           2. Execute WelingtonIPTV.exe (não precisa instalar nem ser administrador).
           3. Seus dados, perfis, favoritos e histórico ficam salvos em .\data\.
 
-          Atalhos rápidos:
+          Atalhos rápidos (Desktop PC):
           - F / Clique Duplo: Tela Cheia
-          - Esc: Voltar / Sair da Tela Cheia
+          - W: Modo Teatro (amplia a prévia ocultando categorias)
+          - T: Mini-Player Flutuante sem bordas (arraste o vídeo com o mouse)
+          - F12: Captura de tela (Print) em .\data\screenshots\
+          - Ctrl+F: Busca Global | Ctrl+1 a Ctrl+6: Alternar abas
+          - Esc: Voltar / Fechar menu / Sair da Tela Cheia
           - Espaço: Play/Pause | M: Mudo | Roda do mouse: Volume
           - Seta Esquerda (Ao Vivo): Mini-Guia lateral transparente
-          - T: Janela Mini Sempre no Topo
           - I: Info Técnica | R: Reconectar | S: Sleep Timer
           - 0: Canal Anterior (Recall) | 1-9: Número do canal
+          - Arraste .srt/.ass/.vtt para legendas ou .m3u/.m3u8 para playlists!
           "@ | Set-Content -Path "$dist/LEIA-ME.txt" -Encoding UTF8
 
           $zipName = "WelingtonIPTV-Windows-Portable.zip"

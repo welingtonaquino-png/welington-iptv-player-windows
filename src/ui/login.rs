@@ -50,7 +50,7 @@ pub fn render_login_screen(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePa
                             .map(|p| (p.id.clone(), p.name.clone(), p.is_kids))
                             .collect();
                         for (pid, pname, kids) in profiles {
-                            let label = if kids { format!("👶 {pname}") } else { pname };
+                            let label = if kids { format!("[Kids] {pname}") } else { pname };
                             if ui.selectable_label(pid == active_id, label).clicked() && pid != active_id {
                                 app.switch_profile(&pid);
                             }
@@ -64,19 +64,19 @@ pub fn render_login_screen(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePa
                 // Login Mode Tabs
                 ui.horizontal(|ui| {
                     if ui
-                        .selectable_label(app.login_tab == LoginTab::Xtream, "🔑 Xtream Codes")
+                        .selectable_label(app.login_tab == LoginTab::Xtream, "Xtream Codes")
                         .clicked()
                     {
                         app.login_tab = LoginTab::Xtream;
                     }
                     if ui
-                        .selectable_label(app.login_tab == LoginTab::M3u, "📄 Playlist M3U / Arquivo")
+                        .selectable_label(app.login_tab == LoginTab::M3u, "Playlist M3U / Arquivo")
                         .clicked()
                     {
                         app.login_tab = LoginTab::M3u;
                     }
                     if ui
-                        .selectable_label(app.login_tab == LoginTab::QrPairing, "📱 Parear Wi-Fi (QR)")
+                        .selectable_label(app.login_tab == LoginTab::QrPairing, "Parear Wi-Fi (QR)")
                         .clicked()
                     {
                         app.login_tab = LoginTab::QrPairing;
@@ -174,7 +174,7 @@ pub fn render_login_screen(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePa
                                     .desired_width(ui.available_width() - 120.0)
                                     .hint_text("http://exemplo.com/lista.m3u8"),
                             );
-                            if ui.button("📂 Arquivo...").clicked() {
+                            if ui.button("Arquivo...").clicked() {
                                 if let Some(path) = pick_m3u_file_dialog() {
                                     app.login_m3u_url = path;
                                 }
@@ -238,7 +238,7 @@ pub fn render_login_screen(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePa
                                     .desired_width(ui.available_width() - 105.0)
                                     .hint_text("http://192.168.0.x:12345/pair?t=..."),
                             );
-                            if ui.button("⬇ Importar").clicked() {
+                            if ui.button("Importar").clicked() {
                                 app.start_pull_from_pairing_url();
                             }
                         });

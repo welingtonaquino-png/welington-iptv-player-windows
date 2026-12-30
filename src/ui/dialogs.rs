@@ -11,9 +11,8 @@ pub enum PinDialogMode {
     UnlockSession,
 }
 
-/// Renders all interactive popups/modals (Full-Day EPG + Catch-up + Reminders,
-/// Due Reminder Alert, PIN prompt, New/Rename Profile, Wi-Fi QR Pairing,
-/// Local Crash Logs Viewer, External/Online Subtitles, Sleep Timer, Affiliates, OTA Update).
+/// Renders all interactive popups/modals with bounded fixed sizes so no egui window
+/// can ever expand uncontrollably on Windows.
 pub fn render_all_dialogs(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: ThemePalette) {
     render_full_day_epg_dialog(app, ctx, pal);
     render_reminder_choice_dialog(app, ctx, pal);
@@ -30,19 +29,29 @@ pub fn render_all_dialogs(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: 
     render_update_dialog(app, ctx, pal);
 }
 
+fn bounded_win_size(ctx: &egui::Context, target_w: f32, target_h: f32) -> Vec2 {
+    let screen = ctx.screen_rect().size();
+    Vec2::new(
+        (screen.x - 64.0).clamp(360.0, target_w),
+        (screen.y - 64.0).clamp(240.0, target_h),
+    )
+}
+
 fn render_full_day_epg_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: ThemePalette) {
     let Some(ch) = app.epg_dialog_channel.clone() else {
         return;
     };
+    let size = bounded_win_size(ctx, 640.0, 500.0);
     let mut open = true;
     let now_ms = Utc::now().timestamp_millis();
     let mut play_catchup: Option<EpgProgram> = None;
     let mut schedule_rem: Option<EpgProgram> = None;
 
-    egui::Window::new(format!("📅 Guia 24h — {}", ch.name))
+    egui::Window::new(format!("Guia 24h — {}", ch.name))
         .open(&mut open)
         .collapsible(false)
-        .default_size(Vec2::new(620.0, 480.0))
+        .resizable(false)
+        .fixed_size(size)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             if app.epg_dialog_loading {
@@ -56,47 +65,51 @@ fn render_full_day_epg_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, p
                 ui.label(RichText::new("Nenhuma programação disponível para este canal.").color(pal.text_muted));
                 return;
             }
-            egui::ScrollArea::vertical().max_height(410.0).show(ui, |ui| {
-                for prog in &app.epg_dialog_programs {
-                    let is_live = prog.is_live_at(now_ms);
-                    let is_past = prog.is_past_at(now_ms);
-                    let can_replay = is_past && (ch.tv_archive || prog.has_archive);
+            egui::ScrollArea::vertical()
+                .max_height(size.y - 54.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(size.x - 32.0);
+                    for prog in &app.epg_dialog_programs {
+                        let is_live = prog.is_live_at(now_ms);
+                        let is_past = prog.is_past_at(now_ms);
+                        let can_replay = is_past && (ch.tv_archive || prog.has_archive);
 
-                    egui::Frame::none()
-                        .fill(if is_live { pal.bg_selected } else { pal.bg_card })
-                        .stroke(Stroke::new(1.0_f32, if is_live { pal.accent } else { pal.border }))
-                        .rounding(Rounding::same(6.0))
-                        .inner_margin(egui::Margin::symmetric(10.0, 7.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(prog.time_range_str())
-                                                .monospace()
-                                                .color(if is_live { pal.accent } else { pal.text_muted }),
-                                        );
-                                        if is_live {
-                                            ui.label(RichText::new("● AGORA").color(pal.live_red).strong());
-                                        }
-                                        ui.label(RichText::new(&prog.title).strong().color(pal.text_primary));
-                                    });
-                                    if !prog.description.is_empty() {
-                                        ui.label(RichText::new(&prog.description).size(12.0).color(pal.text_secondary));
+                        egui::Frame::none()
+                            .fill(if is_live { pal.bg_selected } else { pal.bg_card })
+                            .stroke(Stroke::new(1.0_f32, if is_live { pal.accent } else { pal.border }))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(10.0, 7.0))
+                            .show(ui, |ui| {
+                                ui.set_width(size.x - 56.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(prog.time_range_str())
+                                            .monospace()
+                                            .color(if is_live { pal.accent } else { pal.text_muted }),
+                                    );
+                                    if is_live {
+                                        ui.label(RichText::new("AO VIVO").color(pal.live_red).strong());
                                     }
-                                });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if can_replay && ui.button("⏪ Assistir Replay").clicked() {
+                                    ui.label(RichText::new(&prog.title).strong().color(pal.text_primary));
+                                    if can_replay && ui.small_button("↺ Assistir Replay").clicked() {
                                         play_catchup = Some(prog.clone());
-                                    } else if !is_past && !is_live && ui.button("🔔 Lembrar").clicked() {
+                                    } else if !is_past && !is_live && ui.small_button("Lembrar").clicked() {
                                         schedule_rem = Some(prog.clone());
                                     }
                                 });
+                                if !prog.description.is_empty() {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&prog.description).size(12.0).color(pal.text_secondary),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
                             });
-                        });
-                    ui.add_space(4.0);
-                }
-            });
+                        ui.add_space(4.0);
+                    }
+                });
         });
 
     if !open {
@@ -115,18 +128,19 @@ fn render_reminder_choice_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context
         return;
     };
     let mut close = false;
-    egui::Window::new("🔔 Agendar Lembrete de Programa")
+    egui::Window::new("Agendar Lembrete de Programa")
         .collapsible(false)
         .resizable(false)
+        .fixed_size(Vec2::new(480.0, 170.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.label(RichText::new(&prog.title).strong().size(15.5).color(pal.accent));
-            ui.label(format!("Canal: {}  •  Horário: {}", ch.name, prog.time_range_str()));
-            ui.add_space(10.0);
+            ui.label(format!("Canal: {}  |  Horário: {}", ch.name, prog.time_range_str()));
+            ui.add_space(8.0);
             ui.label("Como deseja ser avisado quando o programa começar?");
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("🔔 Apenas notificar e perguntar").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Apenas notificar e perguntar").clicked() {
                     let _ = app.db.upsert_epg_reminder(
                         &ch.stream_id,
                         &ch.name,
@@ -140,7 +154,7 @@ fn render_reminder_choice_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context
                 }
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("📺 Trocar canal automaticamente").color(Color32::WHITE))
+                        egui::Button::new(RichText::new("Trocar canal automaticamente").color(Color32::WHITE))
                             .fill(pal.accent),
                     )
                     .clicked()
@@ -170,33 +184,38 @@ fn render_reminders_manager_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Conte
     if !app.show_reminders_dialog {
         return;
     }
+    let size = bounded_win_size(ctx, 520.0, 360.0);
     let mut open = app.show_reminders_dialog;
     let now_ms = Utc::now().timestamp_millis();
     let reminders = app.db.list_upcoming_reminders(now_ms);
     let mut del_id: Option<i64> = None;
 
-    egui::Window::new("🔔 Lembretes Agendados")
+    egui::Window::new("Lembretes Agendados")
         .open(&mut open)
         .collapsible(false)
-        .default_size(Vec2::new(500.0, 340.0))
+        .resizable(false)
+        .fixed_size(size)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             if reminders.is_empty() {
                 ui.label(RichText::new("Nenhum lembrete futuro agendado.").color(pal.text_muted));
             } else {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for rem in &reminders {
-                        egui::Frame::none()
-                            .fill(pal.bg_card)
-                            .rounding(Rounding::same(6.0))
-                            .inner_margin(egui::Margin::same(8.0))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(size.y - 54.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(size.x - 32.0);
+                        for rem in &reminders {
+                            egui::Frame::none()
+                                .fill(pal.bg_card)
+                                .rounding(Rounding::same(6.0))
+                                .inner_margin(egui::Margin::same(8.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.label(RichText::new(&rem.program_title).strong());
                                         ui.label(
                                             RichText::new(format!(
-                                                "{} • {} • {}",
+                                                "{} | {} | {}",
                                                 rem.channel_name,
                                                 fmt_hhmm(rem.start_ms),
                                                 if rem.auto_switch { "Troca automática" } else { "Notificar" }
@@ -204,17 +223,14 @@ fn render_reminders_manager_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Conte
                                             .size(12.0)
                                             .color(pal.text_secondary),
                                         );
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button("🗑 Cancelar").clicked() {
+                                        if ui.small_button("Cancelar").clicked() {
                                             del_id = Some(rem.id);
                                         }
                                     });
                                 });
-                            });
-                        ui.add_space(4.0);
-                    }
-                });
+                            ui.add_space(4.0);
+                        }
+                    });
             }
         });
     if let Some(id) = del_id {
@@ -228,9 +244,10 @@ fn render_due_reminder_alert(app: &mut WelingtonIptvApp, ctx: &egui::Context, pa
         return;
     };
     let mut clear = false;
-    egui::Window::new("🔔 Programa Começando Agora!")
+    egui::Window::new("Programa Começando Agora!")
         .collapsible(false)
         .resizable(false)
+        .fixed_size(Vec2::new(420.0, 140.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.label(RichText::new(&rem.program_title).strong().size(17.0).color(pal.accent));
@@ -262,25 +279,26 @@ fn render_due_reminder_alert(app: &mut WelingtonIptvApp, ctx: &egui::Context, pa
     }
 }
 
-fn render_pin_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: ThemePalette) {
+fn render_pin_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, _pal: ThemePalette) {
     if !app.show_pin_dialog {
         return;
     }
     let mut open = app.show_pin_dialog;
     let mut close_now = false;
     let title = match app.pin_dialog_mode {
-        PinDialogMode::Configure => "🔐 Configurar PIN de Controle Parental",
-        PinDialogMode::UnlockSession => "🔓 Desbloquear Conteúdo +18",
+        PinDialogMode::Configure => "Configurar PIN de Controle Parental",
+        PinDialogMode::UnlockSession => "Desbloquear Conteúdo +18",
     };
     egui::Window::new(title)
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .fixed_size(Vec2::new(400.0, 150.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             match app.pin_dialog_mode {
                 PinDialogMode::Configure => {
-                    ui.label("Digite um PIN de 4 dígitos (deixe vazio e clique Salvar para desativar):");
+                    ui.label("Digite um PIN de 4 dígitos (deixe vazio e confirme para desativar):");
                 }
                 PinDialogMode::UnlockSession => {
                     ui.label("Informe o PIN para liberar conteúdo adulto nesta sessão:");
@@ -332,7 +350,6 @@ fn render_pin_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: Theme
                     close_now = true;
                 }
             });
-            let _ = pal;
         });
     app.show_pin_dialog = open && !close_now;
 }
@@ -343,38 +360,38 @@ fn render_new_profile_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pa
     }
     let mut open = app.show_new_profile_dialog;
     let mut close_now = false;
-    egui::Window::new("➕ Criar Novo Perfil Isolado")
+    egui::Window::new("Criar Novo Perfil Isolado")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .default_size(Vec2::new(420.0, 290.0))
+        .fixed_size(Vec2::new(450.0, 340.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.label("Nome do Perfil:");
-            ui.add(egui::TextEdit::singleline(&mut app.new_prof_name).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut app.new_prof_name).desired_width(410.0));
             ui.add_space(6.0);
             ui.checkbox(
                 &mut app.new_prof_is_kids,
-                "👶 Modo Kids (ativa bloqueio +18 automaticamente com PIN inicial 0000)",
+                "Modo Kids (ativa bloqueio +18 automaticamente com PIN inicial 0000)",
             );
             ui.checkbox(
                 &mut app.new_prof_family_clone,
-                "Perfil Familiar (reutilizar servidor/lista do perfil atual com histórico/favoritos separados)",
+                "Perfil Familiar (reutilizar servidor atual com histórico/favoritos separados)",
             );
 
             if !app.new_prof_family_clone {
                 ui.separator();
                 ui.checkbox(&mut app.new_prof_is_m3u, "Usar Playlist M3U/M3U8 em vez de Xtream");
                 ui.label(if app.new_prof_is_m3u { "URL/Arquivo M3U:" } else { "Servidor Xtream:" });
-                ui.add(egui::TextEdit::singleline(&mut app.new_prof_server).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut app.new_prof_server).desired_width(410.0));
                 if !app.new_prof_is_m3u {
                     ui.label("Usuário:");
-                    ui.add(egui::TextEdit::singleline(&mut app.new_prof_user).desired_width(f32::INFINITY));
+                    ui.add(egui::TextEdit::singleline(&mut app.new_prof_user).desired_width(410.0));
                     ui.label("Senha:");
                     ui.add(
                         egui::TextEdit::singleline(&mut app.new_prof_pass)
                             .password(true)
-                            .desired_width(f32::INFINITY),
+                            .desired_width(410.0),
                     );
                 }
             }
@@ -431,12 +448,14 @@ fn render_rename_profile_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context,
         return;
     };
     let mut done = false;
-    egui::Window::new("✏ Renomear Perfil")
+    egui::Window::new("Renomear Perfil")
         .collapsible(false)
         .resizable(false)
+        .fixed_size(Vec2::new(320.0, 110.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0));
+            ui.add(egui::TextEdit::singleline(&mut name).desired_width(280.0));
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button("Salvar").clicked() {
                     app.config.rename_profile(&pid, &name);
@@ -458,33 +477,50 @@ fn render_pairing_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: T
     if !app.show_pairing_dialog {
         return;
     }
+    let size = bounded_win_size(ctx, 520.0, 460.0);
     let mut open = app.show_pairing_dialog;
-    egui::Window::new("📱 Pareamento Local Wi-Fi (PC ↔ Android TV / Celular)")
+    egui::Window::new("Pareamento Local Wi-Fi (PC <-> Android TV / Celular)")
         .open(&mut open)
         .collapsible(false)
-        .default_size(Vec2::new(500.0, 440.0))
+        .resizable(false)
+        .fixed_size(size)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.label("Escaneie o QR Code com o app Android ou celular na mesma rede Wi-Fi:");
             if let Some(tex) = &app.pairing_qr_tex {
                 ui.vertical_centered(|ui| {
-                    ui.image((tex.id(), Vec2::splat(200.0)));
+                    ui.image((tex.id(), Vec2::splat(190.0)));
                 });
             }
             if let Some(srv) = &app.pairing_server {
-                ui.label(RichText::new(format!("URL Parear: {}", srv.pair_url())).monospace().size(11.5).color(pal.accent));
-                ui.label(RichText::new(format!("URL Exportar: {}", srv.export_url())).monospace().size(11.5).color(pal.text_muted));
-                ui.label(RichText::new(format!("URL Logs: {}", srv.logs_url())).monospace().size(11.5).color(pal.text_muted));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("URL Parear: {}", srv.pair_url()))
+                            .monospace()
+                            .size(11.5)
+                            .color(pal.accent),
+                    )
+                    .wrap(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("URL Exportar: {}", srv.export_url()))
+                            .monospace()
+                            .size(11.0)
+                            .color(pal.text_muted),
+                    )
+                    .wrap(),
+                );
             }
             ui.separator();
             ui.label("Puxar conta + favoritos + histórico de uma Android TV / celular:");
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.pairing_pull_url)
-                        .desired_width(340.0)
+                        .desired_width(350.0)
                         .hint_text("http://192.168.x.x:porta/pair?t=..."),
                 );
-                if ui.button("⬇ Importar").clicked() {
+                if ui.button("Importar").clicked() {
                     app.start_pull_from_pairing_url();
                 }
             });
@@ -496,25 +532,26 @@ fn render_crash_logs_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal
     if !app.show_crash_logs_dialog {
         return;
     }
+    let size = bounded_win_size(ctx, 680.0, 450.0);
     let mut open = app.show_crash_logs_dialog;
     let logs = app.crash_logs.list_logs();
-    egui::Window::new("📋 Logs Locais de Falhas (Senhas Mascaradas)")
+    egui::Window::new("Logs Locais de Falhas (Senhas Mascaradas)")
         .open(&mut open)
         .collapsible(false)
-        .default_size(Vec2::new(660.0, 440.0))
+        .resizable(false)
+        .fixed_size(size)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("📋 Copiar Tudo").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Copiar Tudo").clicked() {
                     let bundle = app.crash_logs.export_all_bundle();
                     ui.output_mut(|o| o.copied_text = bundle);
                     app.show_toast("Logs copiados para a área de transferência!");
                 }
-                if ui.button("📱 Exportar via Wi-Fi (/logs)").clicked() {
-                    app.ensure_pairing_server_started();
-                    app.show_pairing_dialog = true;
+                if ui.button("Abrir pasta").clicked() {
+                    crate::ui::settings::open_folder_in_os(&app.paths.crash_logs_dir);
                 }
-                if ui.button("🗑 Limpar Todos").clicked() {
+                if ui.button("Limpar Todos").clicked() {
                     let n = app.crash_logs.clear_all();
                     app.selected_crash_log_text.clear();
                     app.show_toast(&format!("{n} arquivo(s) removido(s)."));
@@ -526,7 +563,7 @@ fn render_crash_logs_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal
             } else {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(210.0);
+                        ui.set_width(205.0);
                         for item in &logs {
                             if ui
                                 .button(format!("{} ({} B)", item.file_name, item.size_bytes))
@@ -537,11 +574,16 @@ fn render_crash_logs_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal
                         }
                     });
                     ui.separator();
-                    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(size.y - 105.0).show(ui, |ui| {
                         if app.selected_crash_log_text.is_empty() {
                             app.selected_crash_log_text = app.crash_logs.read_log(&logs[0].path);
                         }
-                        ui.label(RichText::new(&app.selected_crash_log_text).monospace().size(11.5));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&app.selected_crash_log_text).monospace().size(11.5),
+                            )
+                            .wrap(),
+                        );
                     });
                 });
             }
@@ -553,22 +595,24 @@ fn render_subtitles_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal:
     if !app.show_subtitles_dialog {
         return;
     }
+    let size = bounded_win_size(ctx, 580.0, 440.0);
     let mut open = app.show_subtitles_dialog;
     let mut close_now = false;
-    egui::Window::new("💬 Legendas Externas & Busca Online")
+    egui::Window::new("Legendas Externas & Busca Online")
         .open(&mut open)
         .collapsible(false)
-        .default_size(Vec2::new(560.0, 420.0))
+        .resizable(false)
+        .fixed_size(size)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.label(RichText::new("Carregar arquivo local (.srt, .ass, .vtt) ou URL:").strong());
+            ui.label(RichText::new("Carregar arquivo (.srt, .ass, .vtt) ou URL (dica: você também pode arrastar e soltar na janela!):").strong());
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.sub_url_or_path)
-                        .desired_width(340.0)
+                        .desired_width(350.0)
                         .hint_text("C:\\caminho\\legenda.srt ou https://..."),
                 );
-                if ui.button("📂 Arquivo").clicked() {
+                if ui.button("Arquivo...").clicked() {
                     if let Some(p) = pick_sub_file_dialog() {
                         app.sub_url_or_path = p;
                     }
@@ -588,7 +632,7 @@ fn render_subtitles_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal:
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.sub_search_query)
-                        .desired_width(290.0)
+                        .desired_width(300.0)
                         .hint_text("Nome do filme ou série"),
                 );
                 egui::ComboBox::from_id_salt("sub_search_lang")
@@ -600,7 +644,7 @@ fn render_subtitles_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal:
                         ui.selectable_value(&mut app.sub_search_lang, "es".to_string(), "ES");
                     });
                 if ui
-                    .add_enabled(!app.sub_searching, egui::Button::new("🔍 Buscar"))
+                    .add_enabled(!app.sub_searching, egui::Button::new("Buscar"))
                     .clicked()
                 {
                     app.start_online_subtitle_search();
@@ -614,20 +658,19 @@ fn render_subtitles_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal:
                 });
             }
             if let Some(err) = &app.sub_search_error {
-                ui.label(RichText::new(err).color(pal.gold).size(12.0));
+                ui.add(egui::Label::new(RichText::new(err).color(pal.gold).size(12.0)).wrap());
             }
 
             let hits = app.sub_search_results.clone();
-            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(215.0).show(ui, |ui| {
+                ui.set_width(size.x - 36.0);
                 for hit in hits {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button("Aplicar").clicked() {
+                            app.apply_online_subtitle(hit.clone());
+                            close_now = true;
+                        }
                         ui.label(format!("[{}] {}", hit.language, hit.title));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("⬇ Aplicar").clicked() {
-                                app.apply_online_subtitle(hit);
-                                close_now = true;
-                            }
-                        });
                     });
                 }
             });
@@ -641,13 +684,19 @@ fn render_sleep_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, _pal: Th
     }
     let mut open = app.show_sleep_dialog;
     let mut close_now = false;
-    egui::Window::new("💤 Sleep Timer (Desligamento Automático)")
+    egui::Window::new("Sleep Timer (Desligamento Automático)")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .fixed_size(Vec2::new(430.0, 175.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.label("Parar a reprodução automaticamente após:");
+            ui.checkbox(
+                &mut app.sleep_close_app,
+                "Fechar o Welington IPTV completamente ao terminar (desmarcado = apenas parar reprodução)",
+            );
+            ui.add_space(6.0);
+            ui.label("Ativar temporizador para:");
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 for mins in [15, 30, 45, 60, 90, 120] {
@@ -672,17 +721,22 @@ fn render_affiliates_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal
     if !app.show_affiliates_dialog {
         return;
     }
+    let size = bounded_win_size(ctx, 540.0, 420.0);
     let mut open = app.show_affiliates_dialog;
-    egui::Window::new("📡 Afiliadas Preferidas (Rede Aberta)")
+    egui::Window::new("Afiliadas Preferidas (Rede Aberta)")
         .open(&mut open)
         .collapsible(false)
-        .default_size(Vec2::new(520.0, 400.0))
+        .resizable(false)
+        .fixed_size(size)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            ui.label(
-                RichText::new("Escolha uma afiliada regional única para ocultar duplicadas da mesma rede:")
-                    .size(12.5)
-                    .color(pal.text_secondary),
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Escolha uma afiliada regional única para ocultar duplicadas da mesma rede:")
+                        .size(12.5)
+                        .color(pal.text_secondary),
+                )
+                .wrap(),
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -714,14 +768,17 @@ fn render_affiliates_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal
                 .unwrap_or_default();
 
             if ui
-                .selectable_label(cur_id.is_empty(), format!("👁 Mostrar todas as afiliadas ({})", network_display_name(&fam)))
+                .selectable_label(
+                    cur_id.is_empty(),
+                    format!("Mostrar todas as afiliadas ({})", network_display_name(&fam)),
+                )
                 .clicked()
             {
                 app.config.active_profile_mut().preferred_affiliates.remove(&fam);
                 app.config.save();
                 app.reload_live_streams();
             }
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(size.y - 165.0).show(ui, |ui| {
                 for m in matches {
                     if ui.selectable_label(m.stream_id == cur_id, &m.name).clicked() {
                         app.config
@@ -748,20 +805,20 @@ fn render_update_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: Th
     let mut open = app.show_update_dialog;
     let mut close_now = false;
     let title = if upd.is_mandatory {
-        format!("⚠ Atualização Obrigatória — v{}", upd.version)
+        format!("Atualização Obrigatória — v{}", upd.version)
     } else {
-        format!("⬆ Nova Versão Disponível — v{}", upd.version)
+        format!("Nova Versão Disponível — v{}", upd.version)
     };
     let mut win = egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
-        .default_size(Vec2::new(460.0, 240.0))
+        .fixed_size(Vec2::new(470.0, 240.0))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO);
     if !upd.is_mandatory {
         win = win.open(&mut open);
     }
     win.show(ctx, |ui| {
-        ui.label(RichText::new(&upd.notes).color(pal.text_secondary));
+        ui.add(egui::Label::new(RichText::new(&upd.notes).color(pal.text_secondary)).wrap());
         if !upd.sha256.is_empty() {
             ui.label(
                 RichText::new(format!("SHA-256: {}...", upd.sha256.chars().take(24).collect::<String>()))
@@ -780,7 +837,7 @@ fn render_update_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: Th
             ui.label(RichText::new("✓ Atualização baixada e validada!").color(pal.green).strong());
             if ui
                 .add(
-                    egui::Button::new(RichText::new("🚀 Aplicar e Reiniciar Agora").color(Color32::WHITE))
+                    egui::Button::new(RichText::new("Aplicar e Reiniciar Agora").color(Color32::WHITE))
                         .fill(pal.green),
                 )
                 .clicked()
@@ -799,7 +856,7 @@ fn render_update_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: Th
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("⬇ Baixar e Validar Atualização").color(Color32::WHITE))
+                        egui::Button::new(RichText::new("Baixar e Validar Atualização").color(Color32::WHITE))
                             .fill(pal.accent),
                     )
                     .clicked()

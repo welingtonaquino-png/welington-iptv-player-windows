@@ -377,3 +377,75 @@ fn multi_profile_kids_mode_sets_default_pin() {
     assert!(cfg.active_profile().verify_parental_pin("0000"));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn xtream_lenient_json_strips_bom_and_php_notices() {
+    use crate::xtream::parse_lenient_json;
+
+    let with_bom = "\u{feff}  {\"ok\": true, \"count\": 3}";
+    let v = parse_lenient_json(with_bom).unwrap();
+    assert_eq!(v["count"].as_i64(), Some(3));
+
+    let with_php_notice = "<b>Warning</b>: Undefined index in /var/www/player_api.php on line 12\n[{\"series_id\": 99}]";
+    let v2 = parse_lenient_json(with_php_notice).unwrap();
+    assert_eq!(v2[0]["series_id"].as_i64(), Some(99));
+}
+
+#[test]
+fn xtream_series_info_parses_object_and_array_episode_schemas() {
+    use crate::xtream::{parse_lenient_json, parse_series_info_value};
+
+    let item = sample_stream("77", "Stranger Things", StreamType::Series, "3");
+
+    // 1. Standard Xtream object keyed by "Season 1" and "2", with string backdrop_path
+    let obj_payload = r#"{
+        "info": {
+            "plot": "Mistério em Hawkins",
+            "release_date": "2016-07-15",
+            "rating": "8.7",
+            "backdrop_path": "https://img/bg.jpg"
+        },
+        "episodes": {
+            "Season 1": [
+                {"id": "101", "episode_num": "1", "title": "Piloto", "container_extension": "mkv"},
+                {"id": "102", "episode_num": 2, "title": "Capítulo Dois"}
+            ],
+            "2": [
+                {"id": "201", "episode_num": 1, "title": "MADMAX"}
+            ]
+        }
+    }"#;
+    let info1 = parse_series_info_value(&parse_lenient_json(obj_payload).unwrap(), &item);
+    assert_eq!(info1.plot, "Mistério em Hawkins");
+    assert_eq!(info1.release_date, "2016-07-15");
+    assert_eq!(info1.backdrop_url, "https://img/bg.jpg");
+    assert_eq!(info1.episodes.len(), 3);
+    assert_eq!((info1.episodes[0].season, info1.episodes[0].episode_num), (1, 1));
+    assert_eq!((info1.episodes[2].season, info1.episodes[2].episode_num), (2, 1));
+
+    // 2. Non-standard panel returning info as [] and episodes as nested arrays [[...], [...]]
+    let arr_payload = r#"{
+        "info": [],
+        "episodes": [
+            [{"id": "301", "title": "Ep A"}, {"id": "302", "title": "Ep B"}],
+            [{"id": "401", "title": "Ep C"}]
+        ]
+    }"#;
+    let info2 = parse_series_info_value(&parse_lenient_json(arr_payload).unwrap(), &item);
+    assert_eq!(info2.episodes.len(), 3);
+    assert_eq!((info2.episodes[0].season, info2.episodes[0].episode_num), (1, 1));
+    assert_eq!((info2.episodes[1].season, info2.episodes[1].episode_num), (1, 2));
+    assert_eq!((info2.episodes[2].season, info2.episodes[2].episode_num), (2, 1));
+}
+
+#[test]
+fn sqlite_mark_episodes_watched_batch() {
+    let mut db = IptvDatabase::open_in_memory().unwrap();
+    db.mark_episodes_watched("70", &["ep1".into(), "ep2".into(), "ep3".into()]);
+    let watched = db.get_watched_episode_ids("70");
+    assert!(watched.contains("ep1"));
+    assert!(watched.contains("ep2"));
+    assert!(watched.contains("ep3"));
+    assert_eq!(watched.len(), 3);
+}
+
