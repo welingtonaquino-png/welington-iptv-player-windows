@@ -36,7 +36,7 @@ unicode-normalization = "0.1"
 urlencoding = "2"
 
 # Crypto (AES-256-GCM portable credential encryption, salted SHA-256 PIN, SHA-256 OTA verification)
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 sha2 = "0.10"
 rand = "0.8"
 base64 = "0.22"
