@@ -37,7 +37,7 @@ urlencoding = "2"
 
 # Crypto (AES-256-GCM portable credential encryption, salted SHA-256 PIN, SHA-256 OTA verification)
 aes-gcm = "0.10"
-sha2 = "0.10"
+sha2 = "0.11"
 rand = "0.8"
 base64 = "0.22"
 hex = "0.4"
