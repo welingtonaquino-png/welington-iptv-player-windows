@@ -144,7 +144,7 @@ jobs:
           $exeMb = [Math]::Round((Get-Item "$dist/WelingtonIPTV.exe").Length / 1MB, 2)
           $zipMb = [Math]::Round((Get-Item $zipName).Length / 1MB, 2)
           $sha = (Get-FileHash -Algorithm SHA256 -Path $zipName).Hash.ToLower()
-          Write-Host "WelingtonIPTV.exe: $exeMb MB | $zipName: $zipMb MB | SHA-256: $sha"
+          Write-Host "WelingtonIPTV.exe: $exeMb MB | ${zipName}: $zipMb MB | SHA-256: $sha"
 
           $ver = "${{ steps.ver.outputs.version }}"
           $code = [int]"${{ steps.ver.outputs.code }}"
