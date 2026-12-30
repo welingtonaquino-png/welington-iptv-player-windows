@@ -1,0 +1,66 @@
+[package]
+name = "welington-iptv-player"
+version = "1.0.0"
+edition = "2021"
+description = "Welington IPTV Player para Windows — Versão Portable em Rust + egui + libmpv + SQLite"
+license = "MIT"
+build = "build.rs"
+
+[[bin]]
+name = "WelingtonIPTV"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+egui = "0.29"
+egui_glow = "0.29"
+glow = "0.14"
+
+# Native libmpv dynamic loading (zero link-time .lib requirement, bundles libmpv-2.dll in portable zip)
+libloading = "0.8"
+
+# SQLite WAL embedded (zero external sqlite3.dll)
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Networking (pure Rust TLS — zero OpenSSL DLLs, supports invalid/self-signed IPTV HTTPS + 302 redirects)
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "gzip", "deflate"] }
+
+# Serialization, XMLTV, M3U, text normalization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+quick-xml = "0.37"
+flate2 = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+regex = "1"
+unicode-normalization = "0.1"
+urlencoding = "2"
+
+# Crypto (AES-256-GCM portable credential encryption, salted SHA-256 PIN, SHA-256 OTA verification)
+aes-gcm = "0.10"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+
+# Image decoding (posters, channel logos, app icon) & QR Code pairing
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+qrcode = { version = "0.14", default-features = false }
+
+# Portable ZIP extraction for OTA self-update
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Local IP discovery for Wi-Fi QR pairing
+local-ip-address = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+rfd = "0.15"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true

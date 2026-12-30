@@ -1,0 +1,7 @@
+/target/
+/data/
+*.zip
+*.dll
+version.json
+.DS_Store
+Thumbs.db

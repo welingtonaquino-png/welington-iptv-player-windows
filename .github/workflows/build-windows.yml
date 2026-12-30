@@ -1,0 +1,185 @@
+name: Build & Release Welington IPTV Player (Windows Portable)
+
+on:
+  push:
+    branches: [ "main", "master" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versão da Release (ex: 1.0.0). Deixe vazio para ler do Cargo.toml"
+        required: false
+        default: ""
+      rollout_percent:
+        description: "Percentual de liberação gradual OTA (1-100, padrão 100)"
+        required: false
+        default: "100"
+      min_required_version_code:
+        description: "versionCode mínimo obrigatório (0 = opcional)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Rust stable (MSVC x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Rust Cargo Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version & release metadata
+        id: ver
+        shell: pwsh
+        run: |
+          $cargo = Get-Content Cargo.toml -Raw
+          $cargoVer = if ($cargo -match 'version\s*=\s*"([^"]+)"') { $Matches[1] } else { "1.0.0" }
+          $model = Get-Content src/model.rs -Raw
+          $code = if ($model -match 'APP_VERSION_CODE:\s*i32\s*=\s*(\d+)') { $Matches[1] } else { "100" }
+
+          $ver = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ github.event.inputs.version }}" -ne "") {
+            "${{ github.event.inputs.version }}"
+          } elseif ("${{ github.ref }}" -like "refs/tags/v*") {
+            "${{ github.ref }}".Replace("refs/tags/v", "")
+          } else {
+            $cargoVer
+          }
+          $ver = $ver.TrimStart("v")
+          $rollout = if ("${{ github.event.inputs.rollout_percent }}" -ne "") { "${{ github.event.inputs.rollout_percent }}" } else { "100" }
+          $minReq = if ("${{ github.event.inputs.min_required_version_code }}" -ne "") { "${{ github.event.inputs.min_required_version_code }}" } else { "0" }
+          $commitMsg = (git log -1 --pretty=%s).Trim()
+
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "code=$code" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "rollout=$rollout" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "min_req=$minReq" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "notes=Welington IPTV Player Windows Portable v${ver}: $commitMsg" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved version=$ver code=$code rollout=$rollout% minReq=$minReq"
+
+      - name: Run Clippy & Unit Tests
+        shell: pwsh
+        run: |
+          cargo clippy --all-targets -- -W clippy::all
+          cargo test --verbose
+
+      - name: Build Windows Portable Release Binary
+        shell: pwsh
+        run: |
+          cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Download Official libmpv-2.dll (x86_64) & Package Portable ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ steps.ver.outputs.notes }}
+          ROLLOUT_PERCENT: ${{ steps.ver.outputs.rollout }}
+          MIN_REQ_CODE: ${{ steps.ver.outputs.min_req }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $headers = @{ "User-Agent" = "WelingtonIPTV-CI" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $($env:GH_TOKEN)" }
+
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers $headers
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-[0-9].*\.7z$' } | Select-Object -First 1
+          if (-not $asset) {
+            throw "Não foi possível localizar o pacote mpv-dev-x86_64 na última release de zhongfly/mpv-winbuild."
+          }
+          Write-Host "Baixando $($asset.name)..."
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "mpv-dev.7z" -Headers $headers
+
+          New-Item -ItemType Directory -Force -Path "mpv-extract" | Out-Null
+          7z x mpv-dev.7z -ompv-extract -y | Out-Null
+
+          $dll = Get-ChildItem -Path "mpv-extract" -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+          if (-not $dll) {
+            $dll = Get-ChildItem -Path "mpv-extract" -Recurse -Filter "mpv-2.dll" | Select-Object -First 1
+          }
+          if (-not $dll) {
+            throw "libmpv-2.dll não encontrada dentro de mpv-dev.7z."
+          }
+          Write-Host "DLL encontrada: $($dll.FullName) ($([Math]::Round($dll.Length / 1MB, 2)) MB)"
+
+          $dist = "dist_portable"
+          if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          Copy-Item "target/x86_64-pc-windows-msvc/release/WelingtonIPTV.exe" "$dist/WelingtonIPTV.exe"
+          Copy-Item $dll.FullName "$dist/libmpv-2.dll"
+
+          @"
+          Welington IPTV Player — Windows Portable v${{ steps.ver.outputs.version }}
+          ==============================================================
+          1. Extraia todos os arquivos desta pasta para qualquer local (ou pendrive).
+          2. Execute WelingtonIPTV.exe (não precisa instalar nem ser administrador).
+          3. Seus dados, perfis, favoritos e histórico ficam salvos em .\data\.
+
+          Atalhos rápidos:
+          - F / Clique Duplo: Tela Cheia
+          - Esc: Voltar / Sair da Tela Cheia
+          - Espaço: Play/Pause | M: Mudo | Roda do mouse: Volume
+          - Seta Esquerda (Ao Vivo): Mini-Guia lateral transparente
+          - T: Janela Mini Sempre no Topo
+          - I: Info Técnica | R: Reconectar | S: Sleep Timer
+          - 0: Canal Anterior (Recall) | 1-9: Número do canal
+          "@ | Set-Content -Path "$dist/LEIA-ME.txt" -Encoding UTF8
+
+          $zipName = "WelingtonIPTV-Windows-Portable.zip"
+          if (Test-Path $zipName) { Remove-Item $zipName -Force }
+          Compress-Archive -Path "$dist/*" -DestinationPath $zipName -CompressionLevel Optimal
+
+          $exeMb = [Math]::Round((Get-Item "$dist/WelingtonIPTV.exe").Length / 1MB, 2)
+          $zipMb = [Math]::Round((Get-Item $zipName).Length / 1MB, 2)
+          $sha = (Get-FileHash -Algorithm SHA256 -Path $zipName).Hash.ToLower()
+          Write-Host "WelingtonIPTV.exe: $exeMb MB | $zipName: $zipMb MB | SHA-256: $sha"
+
+          $ver = "${{ steps.ver.outputs.version }}"
+          $code = [int]"${{ steps.ver.outputs.code }}"
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $repo = "${{ github.repository }}"
+          $rollout = [Math]::Max(0, [Math]::Min(100, [int]$env:ROLLOUT_PERCENT))
+          $minReq = [Math]::Max(0, [int]$env:MIN_REQ_CODE)
+
+          $payload = [ordered]@{
+            version                = $ver
+            versionCode            = $code
+            minRequiredVersionCode = $minReq
+            rolloutPercent         = $rollout
+            url                    = "https://github.com/$repo/releases/download/$tag/$zipName"
+            sha256                 = $sha
+            notes                  = $env:RELEASE_NOTES
+          }
+          $payload | ConvertTo-Json -Depth 4 | Set-Content -Path "version.json" -Encoding UTF8
+          Get-Content "version.json"
+
+      - name: Upload Portable ZIP Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: WelingtonIPTV-Windows-Portable-v${{ steps.ver.outputs.version }}
+          path: |
+            WelingtonIPTV-Windows-Portable.zip
+            version.json
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Welington IPTV Player Windows ${{ steps.ver.outputs.tag }}
+          body: ${{ steps.ver.outputs.notes }}
+          files: |
+            WelingtonIPTV-Windows-Portable.zip
+            version.json
