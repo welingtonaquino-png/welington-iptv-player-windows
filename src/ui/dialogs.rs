@@ -3,7 +3,7 @@ use crate::model::{fmt_hhmm, Credentials, EpgProgram, StreamItem};
 use crate::ui::theme::ThemePalette;
 use crate::ui::WelingtonIptvApp;
 use chrono::Utc;
-use egui::{Align2, Color32, RichText, Rounding, Stroke, Vec2};
+use egui::{Color32, Pos2, RichText, Rounding, Stroke, Vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinDialogMode {
@@ -11,8 +11,8 @@ pub enum PinDialogMode {
     UnlockSession,
 }
 
-/// Renders all interactive popups/modals with bounded fixed sizes so no egui window
-/// can ever expand uncontrollably on Windows.
+/// Renders all interactive popups/modals — movable by title bar, constrained to screen,
+/// and bounded in size so no egui window can ever lock in place or expand uncontrollably.
 pub fn render_all_dialogs(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: ThemePalette) {
     render_full_day_epg_dialog(app, ctx, pal);
     render_reminder_choice_dialog(app, ctx, pal);
@@ -32,9 +32,31 @@ pub fn render_all_dialogs(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: 
 fn bounded_win_size(ctx: &egui::Context, target_w: f32, target_h: f32) -> Vec2 {
     let screen = ctx.screen_rect().size();
     Vec2::new(
-        (screen.x - 64.0).clamp(360.0, target_w),
-        (screen.y - 64.0).clamp(240.0, target_h),
+        (screen.x - 64.0).clamp(320.0, target_w),
+        (screen.y - 64.0).clamp(120.0, target_h),
     )
+}
+
+fn centered_pos(ctx: &egui::Context, size: Vec2) -> Pos2 {
+    let screen = ctx.screen_rect();
+    Pos2::new(
+        (screen.center().x - size.x * 0.5).max(16.0),
+        (screen.center().y - size.y * 0.5).max(16.0),
+    )
+}
+
+fn movable_modal<'a>(
+    ctx: &egui::Context,
+    title: impl Into<egui::WidgetText>,
+    size: Vec2,
+) -> egui::Window<'a> {
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .movable(true)
+        .constrain(true)
+        .fixed_size(size)
+        .default_pos(centered_pos(ctx, size))
 }
 
 fn render_full_day_epg_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: ThemePalette) {
@@ -47,12 +69,8 @@ fn render_full_day_epg_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, p
     let mut play_catchup: Option<EpgProgram> = None;
     let mut schedule_rem: Option<EpgProgram> = None;
 
-    egui::Window::new(format!("Guia 24h — {}", ch.name))
+    movable_modal(ctx, format!("Guia 24h — {}", ch.name), size)
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(size)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             if app.epg_dialog_loading {
                 ui.horizontal(|ui| {
@@ -128,11 +146,7 @@ fn render_reminder_choice_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context
         return;
     };
     let mut close = false;
-    egui::Window::new("Agendar Lembrete de Programa")
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(Vec2::new(480.0, 170.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+    movable_modal(ctx, "Agendar Lembrete de Programa", Vec2::new(480.0, 170.0))
         .show(ctx, |ui| {
             ui.label(RichText::new(&prog.title).strong().size(15.5).color(pal.accent));
             ui.label(format!("Canal: {}  |  Horário: {}", ch.name, prog.time_range_str()));
@@ -190,12 +204,8 @@ fn render_reminders_manager_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Conte
     let reminders = app.db.list_upcoming_reminders(now_ms);
     let mut del_id: Option<i64> = None;
 
-    egui::Window::new("Lembretes Agendados")
+    movable_modal(ctx, "Lembretes Agendados", size)
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(size)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             if reminders.is_empty() {
                 ui.label(RichText::new("Nenhum lembrete futuro agendado.").color(pal.text_muted));
@@ -244,11 +254,7 @@ fn render_due_reminder_alert(app: &mut WelingtonIptvApp, ctx: &egui::Context, pa
         return;
     };
     let mut clear = false;
-    egui::Window::new("Programa Começando Agora!")
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(Vec2::new(420.0, 140.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+    movable_modal(ctx, "Programa Começando Agora!", Vec2::new(420.0, 140.0))
         .show(ctx, |ui| {
             ui.label(RichText::new(&rem.program_title).strong().size(17.0).color(pal.accent));
             ui.label(format!("Canal: {} ({})", rem.channel_name, fmt_hhmm(rem.start_ms)));
@@ -289,12 +295,8 @@ fn render_pin_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, _pal: Them
         PinDialogMode::Configure => "Configurar PIN de Controle Parental",
         PinDialogMode::UnlockSession => "Desbloquear Conteúdo +18",
     };
-    egui::Window::new(title)
+    movable_modal(ctx, title, Vec2::new(400.0, 150.0))
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(Vec2::new(400.0, 150.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             match app.pin_dialog_mode {
                 PinDialogMode::Configure => {
@@ -360,12 +362,8 @@ fn render_new_profile_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pa
     }
     let mut open = app.show_new_profile_dialog;
     let mut close_now = false;
-    egui::Window::new("Criar Novo Perfil Isolado")
+    movable_modal(ctx, "Criar Novo Perfil Isolado", Vec2::new(450.0, 340.0))
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(Vec2::new(450.0, 340.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.label("Nome do Perfil:");
             ui.add(egui::TextEdit::singleline(&mut app.new_prof_name).desired_width(410.0));
@@ -448,11 +446,7 @@ fn render_rename_profile_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context,
         return;
     };
     let mut done = false;
-    egui::Window::new("Renomear Perfil")
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(Vec2::new(320.0, 110.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+    movable_modal(ctx, "Renomear Perfil", Vec2::new(320.0, 110.0))
         .show(ctx, |ui| {
             ui.add(egui::TextEdit::singleline(&mut name).desired_width(280.0));
             ui.add_space(6.0);
@@ -479,12 +473,8 @@ fn render_pairing_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: T
     }
     let size = bounded_win_size(ctx, 520.0, 460.0);
     let mut open = app.show_pairing_dialog;
-    egui::Window::new("Pareamento Local Wi-Fi (PC <-> Android TV / Celular)")
+    movable_modal(ctx, "Pareamento Local Wi-Fi (PC <-> Android TV / Celular)", size)
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(size)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.label("Escaneie o QR Code com o app Android ou celular na mesma rede Wi-Fi:");
             if let Some(tex) = &app.pairing_qr_tex {
@@ -535,12 +525,8 @@ fn render_crash_logs_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal
     let size = bounded_win_size(ctx, 680.0, 450.0);
     let mut open = app.show_crash_logs_dialog;
     let logs = app.crash_logs.list_logs();
-    egui::Window::new("Logs Locais de Falhas (Senhas Mascaradas)")
+    movable_modal(ctx, "Logs Locais de Falhas (Senhas Mascaradas)", size)
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(size)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Copiar Tudo").clicked() {
@@ -598,12 +584,8 @@ fn render_subtitles_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal:
     let size = bounded_win_size(ctx, 580.0, 440.0);
     let mut open = app.show_subtitles_dialog;
     let mut close_now = false;
-    egui::Window::new("Legendas Externas & Busca Online")
+    movable_modal(ctx, "Legendas Externas & Busca Online", size)
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(size)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.label(RichText::new("Carregar arquivo (.srt, .ass, .vtt) ou URL (dica: você também pode arrastar e soltar na janela!):").strong());
             ui.horizontal(|ui| {
@@ -684,12 +666,8 @@ fn render_sleep_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, _pal: Th
     }
     let mut open = app.show_sleep_dialog;
     let mut close_now = false;
-    egui::Window::new("Sleep Timer (Desligamento Automático)")
+    movable_modal(ctx, "Sleep Timer (Desligamento Automático)", Vec2::new(430.0, 175.0))
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(Vec2::new(430.0, 175.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.checkbox(
                 &mut app.sleep_close_app,
@@ -723,12 +701,8 @@ fn render_affiliates_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal
     }
     let size = bounded_win_size(ctx, 540.0, 420.0);
     let mut open = app.show_affiliates_dialog;
-    egui::Window::new("Afiliadas Preferidas (Rede Aberta)")
+    movable_modal(ctx, "Afiliadas Preferidas (Rede Aberta)", size)
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(size)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             ui.add(
                 egui::Label::new(
@@ -809,11 +783,7 @@ fn render_update_dialog(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: Th
     } else {
         format!("Nova Versão Disponível — v{}", upd.version)
     };
-    let mut win = egui::Window::new(title)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size(Vec2::new(470.0, 240.0))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO);
+    let mut win = movable_modal(ctx, title, Vec2::new(470.0, 240.0));
     if !upd.is_mandatory {
         win = win.open(&mut open);
     }

@@ -3,7 +3,7 @@ use crate::player::tracks::{AUDIO_PREF_OPTIONS, SUB_PREF_OPTIONS};
 use crate::portable::{clear_dir_contents, dir_size_bytes, format_bytes};
 use crate::ui::theme::ThemePalette;
 use crate::ui::WelingtonIptvApp;
-use egui::{Align2, Color32, RichText, Rounding, Stroke, Ui, Vec2};
+use egui::{Color32, Pos2, RichText, Rounding, Stroke, Ui, Vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -14,15 +14,19 @@ pub enum SettingsSection {
     SecuritySystem,
 }
 
-/// 5-Section Settings Modal with fixed bounded dimensions (zero egui layout explosion!).
+/// 5-Section Settings Modal — movable by title bar, constrained to screen, with bounded dimensions.
 pub fn render_settings_modal(app: &mut WelingtonIptvApp, ctx: &egui::Context, pal: ThemePalette) {
     if !app.show_settings_dialog {
         return;
     }
 
-    let screen = ctx.screen_rect().size();
-    let win_w = (screen.x - 64.0).clamp(560.0, 880.0);
-    let win_h = (screen.y - 64.0).clamp(400.0, 600.0);
+    let screen = ctx.screen_rect();
+    let win_w = (screen.width() - 64.0).clamp(560.0, 880.0);
+    let win_h = (screen.height() - 64.0).clamp(400.0, 600.0);
+    let default_pos = Pos2::new(
+        (screen.center().x - win_w * 0.5).max(16.0),
+        (screen.center().y - win_h * 0.5).max(16.0),
+    );
     let nav_w = 190.0f32;
     let body_w = (win_w - nav_w - 42.0).max(320.0);
 
@@ -33,8 +37,10 @@ pub fn render_settings_modal(app: &mut WelingtonIptvApp, ctx: &egui::Context, pa
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
+        .movable(true)
+        .constrain(true)
         .fixed_size(Vec2::new(win_w, win_h))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .default_pos(default_pos)
         .show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 // Left section sidebar

@@ -66,6 +66,7 @@ pub struct ActivePlayback {
     pub fallback_url: Option<String>,
     pub is_catchup: bool,
     pub using_hls: bool,
+    pub vod_info: Option<VodInfo>,
     pub series_info: Option<SeriesInfo>,
     pub episode_index: Option<usize>,
     pub manual_audio_override: bool,
@@ -156,11 +157,14 @@ pub struct WelingtonIptvApp {
     pub selected_series_error: Option<String>,
     pub selected_season: i32,
 
-    // Playback & Fullscreen HUD state
+    // Playback & Player View / OS Fullscreen state
     pub playback: Option<ActivePlayback>,
     pub stats: PlaybackStats,
     pub cached_tracks: Vec<MediaTrack>,
-    pub is_fullscreen: bool,
+    /// True when the full-window player screen is active (inside normal window OR OS fullscreen)
+    pub is_player_view: bool,
+    /// True ONLY when the OS window itself is in monitor-wide Fullscreen (`F` / button / double-click)
+    pub is_os_fullscreen: bool,
     pub mini_always_on_top: bool,
     pub is_recording: bool,
     pub current_recording_path: Option<PathBuf>,
@@ -168,6 +172,8 @@ pub struct WelingtonIptvApp {
     pub fs_hud_visible: bool,
     pub fs_hud_last_touch: Instant,
     pub fs_show_mini_guide: bool,
+    pub mini_guide_filter: String,
+    pub mini_guide_only_favs: bool,
     pub fs_show_episode_drawer: bool,
     pub fs_show_audio_menu: bool,
     pub fs_show_more_menu: bool,
@@ -311,7 +317,8 @@ impl WelingtonIptvApp {
             playback: None,
             stats: PlaybackStats::default(),
             cached_tracks: Vec::new(),
-            is_fullscreen: false,
+            is_player_view: false,
+            is_os_fullscreen: false,
             mini_always_on_top: false,
             is_recording: false,
             current_recording_path: None,
@@ -319,6 +326,8 @@ impl WelingtonIptvApp {
             fs_hud_visible: true,
             fs_hud_last_touch: Instant::now(),
             fs_show_mini_guide: false,
+            mini_guide_filter: String::new(),
+            mini_guide_only_favs: false,
             fs_show_episode_drawer: false,
             fs_show_audio_menu: false,
             fs_show_more_menu: false,
@@ -623,7 +632,7 @@ impl WelingtonIptvApp {
             .unwrap_or_default()
     }
 
-    fn ensure_short_epg_fallback(&mut self, ch: &StreamItem) {
+    pub fn ensure_short_epg_fallback(&mut self, ch: &StreamItem) {
         if self.xmltv.get_now_next(&ch.name, &ch.epg_channel_id).is_some() {
             return;
         }
@@ -712,7 +721,7 @@ impl WelingtonIptvApp {
         });
     }
 
-    pub fn play_live_channel(&mut self, ch: StreamItem, fullscreen: bool) {
+    pub fn play_live_channel(&mut self, ch: StreamItem, open_player: bool) {
         if let Some(cur) = &self.playback {
             if cur.item.stream_type == StreamType::Live && cur.item.stream_id != ch.stream_id {
                 self.previous_channel_id = Some(cur.item.stream_id.clone());
@@ -739,6 +748,7 @@ impl WelingtonIptvApp {
             fallback_url: None,
             is_catchup: false,
             using_hls: use_hls,
+            vod_info: None,
             series_info: None,
             episode_index: None,
             manual_audio_override: false,
@@ -750,8 +760,8 @@ impl WelingtonIptvApp {
             last_checkpoint_ms: Utc::now().timestamp_millis(),
         });
         self.mpv.load_url(&url, 0, false, &self.config.data.settings);
-        if fullscreen {
-            self.enter_fullscreen(&self.egui_ctx.clone());
+        if open_player {
+            self.open_player_view(&self.egui_ctx.clone(), self.is_os_fullscreen);
         }
     }
 
@@ -773,6 +783,7 @@ impl WelingtonIptvApp {
             fallback_url: if fallback.is_empty() { None } else { Some(fallback) },
             is_catchup: true,
             using_hls: use_hls,
+            vod_info: None,
             series_info: None,
             episode_index: None,
             manual_audio_override: false,
@@ -784,7 +795,7 @@ impl WelingtonIptvApp {
             last_checkpoint_ms: Utc::now().timestamp_millis(),
         });
         self.mpv.load_url(&url, 0, true, &self.config.data.settings);
-        self.enter_fullscreen(&self.egui_ctx.clone());
+        self.open_player_view(&self.egui_ctx.clone(), false);
     }
 
     pub fn play_vod_movie(&mut self, item: StreamItem, start_pos_ms: i64) {
@@ -793,6 +804,11 @@ impl WelingtonIptvApp {
         self.current_recording_path = None;
         let creds = self.config.active_credentials();
         let url = creds.build_vod_url(&item.stream_id, &item.container_extension);
+        let vod_info = self
+            .selected_vod_info
+            .as_ref()
+            .filter(|v| v.stream_id == item.stream_id)
+            .cloned();
         self.next_episode_countdown = None;
         self.playback = Some(ActivePlayback {
             display_title: item.name.clone(),
@@ -802,6 +818,7 @@ impl WelingtonIptvApp {
             fallback_url: None,
             is_catchup: false,
             using_hls: false,
+            vod_info,
             series_info: None,
             episode_index: None,
             manual_audio_override: false,
@@ -813,7 +830,8 @@ impl WelingtonIptvApp {
             last_checkpoint_ms: Utc::now().timestamp_millis(),
         });
         self.mpv.load_url(&url, start_pos_ms, true, &self.config.data.settings);
-        self.enter_fullscreen(&self.egui_ctx.clone());
+        // Desktop PC: open Netflix-style player inside the current window (NEVER force OS fullscreen!)
+        self.open_player_view(&self.egui_ctx.clone(), false);
     }
 
     pub fn play_series_episode(
@@ -846,6 +864,7 @@ impl WelingtonIptvApp {
             fallback_url: None,
             is_catchup: false,
             using_hls: false,
+            vod_info: None,
             series_info: Some(series_info),
             episode_index: Some(ep_index),
             manual_audio_override: false,
@@ -857,7 +876,8 @@ impl WelingtonIptvApp {
             last_checkpoint_ms: Utc::now().timestamp_millis(),
         });
         self.mpv.load_url(&url, start_ms, true, &self.config.data.settings);
-        self.enter_fullscreen(&self.egui_ctx.clone());
+        // Desktop PC: open Netflix-style player inside the current window (NEVER force OS fullscreen!)
+        self.open_player_view(&self.egui_ctx.clone(), false);
     }
 
     pub fn play_next_episode_now(&mut self) {
@@ -884,7 +904,11 @@ impl WelingtonIptvApp {
         self.mpv.stop();
         self.playback = None;
         self.next_episode_countdown = None;
-        self.is_fullscreen = false;
+        self.is_player_view = false;
+        if self.is_os_fullscreen {
+            self.is_os_fullscreen = false;
+            self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
         self.fs_show_mini_guide = false;
         self.fs_show_episode_drawer = false;
         self.fs_show_audio_menu = false;
@@ -990,22 +1014,56 @@ impl WelingtonIptvApp {
         self.show_toast(&format!("Backup restaurado: {}", msg.join(" e ")));
     }
 
-    pub fn enter_fullscreen(&mut self, ctx: &Context) {
-        self.is_fullscreen = true;
+    /// Opens the full-window player screen. Only enters OS monitor fullscreen when `os_fullscreen` is true.
+    pub fn open_player_view(&mut self, ctx: &Context, os_fullscreen: bool) {
+        self.is_player_view = true;
         self.fs_hud_visible = true;
         self.touch_hud_timer();
-        if !self.mini_always_on_top {
+        if os_fullscreen && !self.mini_always_on_top {
+            self.is_os_fullscreen = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }
     }
 
-    pub fn exit_fullscreen(&mut self, ctx: &Context) {
-        self.is_fullscreen = false;
+    /// Toggles real monitor-wide OS fullscreen without closing the player (triggered by `F`, button, or double-click).
+    pub fn toggle_os_fullscreen(&mut self, ctx: &Context) {
+        if self.mini_always_on_top {
+            self.toggle_mini_always_on_top(ctx);
+        }
+        if !self.is_player_view {
+            if self.playback.is_some() {
+                self.open_player_view(ctx, true);
+            }
+            return;
+        }
+        self.is_os_fullscreen = !self.is_os_fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_os_fullscreen));
+        self.fs_hud_visible = true;
+        self.touch_hud_timer();
+    }
+
+    /// Exits OS monitor fullscreen while keeping the player open inside the normal app window.
+    pub fn exit_os_fullscreen_only(&mut self, ctx: &Context) {
+        if self.is_os_fullscreen {
+            self.is_os_fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            self.fs_hud_visible = true;
+            self.touch_hud_timer();
+        }
+    }
+
+    /// Closes the player view, returning to Series Episodes / Movie Details (stopping VOD/Series)
+    /// or to the Live TV 3-zone preview (keeping the live channel playing seamlessly).
+    pub fn close_player_view(&mut self, ctx: &Context) {
+        self.is_player_view = false;
         self.fs_show_mini_guide = false;
         self.fs_show_episode_drawer = false;
         self.fs_show_audio_menu = false;
         self.fs_show_more_menu = false;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        if self.is_os_fullscreen {
+            self.is_os_fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
         let is_live = self
             .playback
             .as_ref()
@@ -1024,12 +1082,13 @@ impl WelingtonIptvApp {
         self.config.data.settings.always_on_top = self.mini_always_on_top;
         self.config.save();
         if self.mini_always_on_top {
+            self.is_os_fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(500.0, 282.0)));
             if self.playback.is_some() {
-                self.is_fullscreen = true;
+                self.is_player_view = true;
             }
             self.show_toast("Mini-PiP sem bordas ativado — arraste pelo vídeo (tecla T para restaurar)");
         } else {
@@ -1039,7 +1098,14 @@ impl WelingtonIptvApp {
                 self.config.data.settings.window_width.max(1180.0),
                 self.config.data.settings.window_height.max(720.0),
             )));
-            self.is_fullscreen = false;
+            let is_live = self
+                .playback
+                .as_ref()
+                .map(|p| p.item.stream_type == StreamType::Live && !p.is_catchup)
+                .unwrap_or(false);
+            if is_live {
+                self.is_player_view = false;
+            }
         }
     }
 
@@ -1091,7 +1157,7 @@ impl WelingtonIptvApp {
         let len = self.live_streams.len() as isize;
         let next_idx = (cur_idx + delta).rem_euclid(len) as usize;
         let ch = self.live_streams[next_idx].clone();
-        self.play_live_channel(ch, self.is_fullscreen);
+        self.play_live_channel(ch, self.is_player_view);
     }
 
     pub fn recall_previous_channel(&mut self) {
@@ -1100,7 +1166,7 @@ impl WelingtonIptvApp {
             return;
         };
         if let Some(ch) = self.db.get_stream_by_id(&prev_id, StreamType::Live) {
-            self.play_live_channel(ch, self.is_fullscreen);
+            self.play_live_channel(ch, self.is_player_view);
         }
     }
 
@@ -1474,7 +1540,12 @@ impl WelingtonIptvApp {
                 }
                 BgEvent::VodInfoLoaded(id, info) => {
                     if self.selected_vod_item.as_ref().map(|i| i.stream_id.as_str()) == Some(&id) {
-                        self.selected_vod_info = Some(info);
+                        self.selected_vod_info = Some(info.clone());
+                    }
+                    if let Some(pb) = &mut self.playback {
+                        if pb.item.stream_type == StreamType::Vod && pb.item.stream_id == id {
+                            pb.vod_info = Some(info);
+                        }
                     }
                 }
                 BgEvent::SeriesInfoLoaded(id, res) => {
@@ -1688,8 +1759,10 @@ impl WelingtonIptvApp {
                 }
             }
 
-            if self.is_fullscreen
+            // Keep HUD visible while paused so Netflix-style pause info overlay stays on screen
+            if self.is_player_view
                 && self.fs_hud_visible
+                && !self.stats.paused
                 && !self.fs_show_mini_guide
                 && !self.fs_show_episode_drawer
                 && !self.fs_show_audio_menu
@@ -1723,7 +1796,7 @@ impl WelingtonIptvApp {
                     self.recall_previous_channel();
                 } else if num >= 1 && num <= self.live_streams.len() {
                     let ch = self.live_streams[num - 1].clone();
-                    self.play_live_channel(ch, self.is_fullscreen);
+                    self.play_live_channel(ch, self.is_player_view);
                 } else {
                     self.show_toast(&format!("Canal {num} não encontrado nesta lista."));
                 }
@@ -1813,7 +1886,7 @@ impl WelingtonIptvApp {
 
         // Ctrl+F focuses global search even from anywhere
         let ctrl_f = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::F));
-        if ctrl_f && !self.is_fullscreen {
+        if ctrl_f && !self.is_player_view {
             self.focus_search_requested = true;
             return;
         }
@@ -1840,7 +1913,7 @@ impl WelingtonIptvApp {
             }
         });
         if let Some(t) = ctrl_tab {
-            if !self.is_fullscreen {
+            if !self.is_player_view {
                 self.select_main_tab(t);
             }
             return;
@@ -1879,16 +1952,16 @@ impl WelingtonIptvApp {
             if i.key_pressed(Key::Space) || i.key_pressed(Key::K) {
                 play_pause = true;
             }
-            if i.key_pressed(Key::PageUp) || (self.is_fullscreen && i.key_pressed(Key::ArrowUp)) {
+            if i.key_pressed(Key::PageUp) || (self.is_player_view && i.key_pressed(Key::ArrowUp)) {
                 zap_up = true;
             }
-            if i.key_pressed(Key::PageDown) || (self.is_fullscreen && i.key_pressed(Key::ArrowDown)) {
+            if i.key_pressed(Key::PageDown) || (self.is_player_view && i.key_pressed(Key::ArrowDown)) {
                 zap_down = true;
             }
-            if self.is_fullscreen && i.key_pressed(Key::ArrowLeft) {
+            if self.is_player_view && i.key_pressed(Key::ArrowLeft) {
                 left_arrow = true;
             }
-            if self.is_fullscreen && i.key_pressed(Key::ArrowRight) {
+            if self.is_player_view && i.key_pressed(Key::ArrowRight) {
                 right_arrow = true;
             }
             if i.key_pressed(Key::M) {
@@ -1939,8 +2012,11 @@ impl WelingtonIptvApp {
                 self.fs_show_more_menu = false;
             } else if self.mini_always_on_top {
                 self.toggle_mini_always_on_top(ctx);
-            } else if self.is_fullscreen {
-                self.exit_fullscreen(ctx);
+            } else if self.is_os_fullscreen {
+                // First Esc exits OS monitor fullscreen, keeping video playing in the window!
+                self.exit_os_fullscreen_only(ctx);
+            } else if self.is_player_view {
+                self.close_player_view(ctx);
             } else if self.selected_vod_item.is_some() || self.selected_series_item.is_some() {
                 self.selected_vod_item = None;
                 self.selected_series_item = None;
@@ -1948,17 +2024,14 @@ impl WelingtonIptvApp {
             }
         }
         if toggle_fs && self.playback.is_some() {
-            if self.is_fullscreen {
-                self.exit_fullscreen(ctx);
-            } else {
-                self.enter_fullscreen(ctx);
-            }
+            self.toggle_os_fullscreen(ctx);
         }
-        if toggle_theater && !self.is_fullscreen && self.active_tab == MainTab::Live {
+        if toggle_theater && !self.is_player_view && self.active_tab == MainTab::Live {
             self.theater_mode = !self.theater_mode;
         }
         if play_pause && self.playback.is_some() {
             self.mpv.toggle_pause();
+            self.fs_hud_visible = true;
             self.touch_hud_timer();
         }
         if toggle_mute {
@@ -1997,11 +2070,13 @@ impl WelingtonIptvApp {
                 self.fs_show_mini_guide = !self.fs_show_mini_guide;
             } else {
                 self.mpv.seek_relative_sec(-10.0);
+                self.fs_hud_visible = true;
                 self.touch_hud_timer();
             }
         }
         if right_arrow && !is_live && self.playback.is_some() {
             self.mpv.seek_relative_sec(10.0);
+            self.fs_hud_visible = true;
             self.touch_hud_timer();
         }
         if let Some(d) = digit_pressed {
@@ -2033,7 +2108,7 @@ impl eframe::App for WelingtonIptvApp {
         self.poll_playback_and_timers(ctx);
         self.handle_keyboard_shortcuts(ctx);
 
-        if self.is_fullscreen && self.playback.is_some() {
+        if self.is_player_view && self.playback.is_some() {
             egui::CentralPanel::default()
                 .frame(egui::Frame::none().fill(Color32::BLACK))
                 .show(ctx, |ui| {
@@ -2050,7 +2125,7 @@ impl eframe::App for WelingtonIptvApp {
                 .frame(
                     egui::Frame::none()
                         .fill(pal.bg_panel)
-                        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                        .inner_margin(egui::Margin::symmetric(16.0, 9.0))
                         .stroke(Stroke::new(1.0_f32, pal.border)),
                 )
                 .show(ctx, |ui| {

@@ -1,16 +1,85 @@
 use crate::catalog::{normalize_search_text, split_channel_quality};
 use crate::model::{fmt_hhmm, QualityFilter, StreamItem, StreamType};
-use crate::ui::theme::{paint_monogram, progress_bar_slim, quality_badge, ThemePalette};
+use crate::ui::theme::{
+    paint_monogram, progress_bar_slim, quality_badge, quality_badge_colors, short_codec_label,
+    ThemePalette,
+};
 use crate::ui::{MainTab, WelingtonIptvApp};
 use chrono::Utc;
-use egui::{Color32, CursorIcon, FontId, Id, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align2, Color32, CursorIcon, FontId, Id, Pos2, Rect, RichText, Rounding, Sense, Stroke, Ui,
+    Vec2,
+};
+
+/// Draws a sleek desktop sidebar category row (single-line truncated name + right-aligned count + active accent bar).
+fn sidebar_category_row(
+    ui: &mut Ui,
+    id_salt: (&str, &str),
+    label: &str,
+    count: Option<usize>,
+    selected: bool,
+    pal: ThemePalette,
+) -> egui::Response {
+    let w = (ui.available_width() - 2.0).max(110.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
+    let resp = ui
+        .interact(rect, ui.make_persistent_id(id_salt), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+
+    let bg = if selected {
+        pal.accent_soft
+    } else if resp.hovered() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 12)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, Rounding::same(6.0), bg);
+    if selected {
+        let bar = Rect::from_min_size(
+            Pos2::new(rect.left() + 1.0, rect.top() + 5.0),
+            Vec2::new(3.0, rect.height() - 10.0),
+        );
+        ui.painter().rect_filled(bar, Rounding::same(2.0), pal.accent);
+    }
+
+    let count_w = if count.is_some() { 44.0 } else { 8.0 };
+    let text_clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 10.0, rect.top()),
+        Pos2::new((rect.right() - count_w).max(rect.left() + 30.0), rect.bottom()),
+    );
+    ui.painter().with_clip_rect(text_clip).text(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(if selected { 13.0 } else { 12.6 }),
+        if selected { Color32::WHITE } else { pal.text_secondary },
+    );
+
+    if let Some(n) = count {
+        ui.painter().text(
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{n}"),
+            FontId::monospace(10.8),
+            if selected { pal.accent } else { pal.text_muted },
+        );
+    }
+
+    resp
+}
 
 pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("▶ WELINGTON IPTV").strong().size(15.5).color(pal.accent));
-        ui.add_space(4.0);
+        // Brand logo mark
+        ui.label(
+            RichText::new("▶ WELINGTON IPTV")
+                .strong()
+                .size(15.5)
+                .color(pal.accent),
+        );
+        ui.add_space(6.0);
 
-        // Quick Profile dropdown menu (replaces buggy modal jump on "Principal")
+        // Quick Profile dropdown menu
         let prof = app.config.active_profile();
         let prof_badge = if prof.is_kids {
             format!("[Kids] {} ▾", prof.name)
@@ -27,8 +96,8 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
             .collect();
         let mut switch_to: Option<String> = None;
 
-        ui.menu_button(RichText::new(prof_badge).color(pal.text_primary), |ui| {
-            ui.set_min_width(210.0);
+        ui.menu_button(RichText::new(prof_badge).size(12.8).color(pal.text_primary), |ui| {
+            ui.set_min_width(215.0);
             ui.label(RichText::new("Trocar Perfil").strong().size(12.0).color(pal.text_muted));
             for (pid, pname, is_kids) in &profiles {
                 let mark = if *pid == active_id { "✓ " } else { "   " };
@@ -63,8 +132,9 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
             app.switch_profile(&pid);
         }
 
-        ui.separator();
+        ui.add_space(6.0);
 
+        // Modern Desktop Pill Tabs
         for (idx, (tab, label)) in [
             (MainTab::Live, "Ao Vivo"),
             (MainTab::EpgGuide, "Guia TV"),
@@ -80,8 +150,24 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
                 && app.selected_vod_item.is_none()
                 && app.selected_series_item.is_none()
                 && app.global_search_query.trim().is_empty();
+
+            let btn = egui::Button::new(
+                RichText::new(label)
+                    .size(13.0)
+                    .strong()
+                    .color(if selected { Color32::WHITE } else { pal.text_secondary }),
+            )
+            .fill(if selected { pal.accent_soft } else { Color32::TRANSPARENT })
+            .stroke(if selected {
+                Stroke::new(1.0_f32, pal.accent)
+            } else {
+                Stroke::NONE
+            })
+            .rounding(Rounding::same(8.0));
+
             if ui
-                .selectable_label(selected, label)
+                .add(btn)
+                .on_hover_cursor(CursorIcon::PointingHand)
                 .on_hover_text(format!("Atalho: Ctrl+{}", idx + 1))
                 .clicked()
             {
@@ -89,14 +175,14 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
             }
         }
 
-        ui.separator();
+        ui.add_space(6.0);
 
         // Global search ("Buscar Tudo", Ctrl+F focuses!)
         let search_id = Id::new("global_search_input");
         let search_resp = ui.add(
             egui::TextEdit::singleline(&mut app.global_search_query)
                 .id(search_id)
-                .desired_width(180.0)
+                .desired_width(175.0)
                 .hint_text("Buscar Tudo... (Ctrl+F)"),
         );
         if app.focus_search_requested {
@@ -117,10 +203,11 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
             app.global_search_results.clear();
         }
 
+        // Right utility cluster
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .button("Config")
-                .on_hover_text("Configurações (5 seções)")
+                .on_hover_text("Configurações (janela movível — arraste pela barra de título)")
                 .clicked()
             {
                 app.show_settings_dialog = true;
@@ -129,7 +216,7 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
             let pip_label = if app.mini_always_on_top {
                 "Sair PiP"
             } else {
-                "Mini-PiP (T)"
+                "Mini-PiP"
             };
             if ui
                 .button(pip_label)
@@ -145,6 +232,26 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
                 .clicked()
             {
                 app.trigger_catalog_sync(false);
+            }
+
+            // Always-visible Theater Mode exit pill in the Top Nav whenever active!
+            if app.theater_mode
+                && app.active_tab == MainTab::Live
+                && ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("← Modo Normal (W)")
+                                .strong()
+                                .size(12.2)
+                                .color(Color32::WHITE),
+                        )
+                        .fill(pal.accent)
+                        .rounding(Rounding::same(8.0)),
+                    )
+                    .on_hover_text("Sair do Modo Teatro e restaurar a visualização em 3 colunas (tecla W)")
+                    .clicked()
+            {
+                app.theater_mode = false;
             }
 
             if app.is_recording
@@ -174,7 +281,7 @@ pub fn render_top_nav(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePalette
 
             if let Some(upd) = &app.available_update {
                 if ui
-                    .button(RichText::new(format!("⬆ v{}", upd.version)).color(pal.green).strong())
+                    .button(RichText::new(format!("↑ v{}", upd.version)).color(pal.green).strong())
                     .clicked()
                 {
                     app.show_update_dialog = true;
@@ -206,25 +313,25 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
 
     let collapsed = app.config.data.settings.categories_collapsed || app.theater_mode;
     let cat_w = if collapsed {
-        32.0
+        36.0
     } else {
         app.config
             .data
             .settings
             .cat_panel_width
-            .clamp(165.0, (total_w * 0.28).max(200.0))
+            .clamp(185.0, (total_w * 0.27).max(210.0))
     };
 
     let preview_w = if app.theater_mode {
-        (total_w * 0.72).clamp(480.0, (total_w - 280.0).max(480.0))
+        (total_w * 0.70).clamp(480.0, (total_w - 290.0).max(480.0))
     } else {
         app.config
             .data
             .settings
             .preview_panel_width
-            .clamp(310.0, (total_w * 0.54).max(340.0))
+            .clamp(330.0, (total_w * 0.52).max(360.0))
     };
-    let list_w = (total_w - cat_w - preview_w - 22.0).max(210.0);
+    let list_w = (total_w - cat_w - preview_w - 22.0).max(220.0);
 
     let mut select_cat: Option<String> = None;
     let mut toggle_pin: Option<String> = None;
@@ -237,109 +344,162 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
     let mut ext_play_ch: Option<StreamItem> = None;
 
     ui.horizontal_top(|ui| {
-        // ===== ZONE 1: Collapsible Categories with quick filter =====
+        // ===== ZONE 1: Sleek Desktop Sidebar for Categories =====
         ui.allocate_ui_with_layout(
             Vec2::new(cat_w, total_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 if collapsed {
-                    if ui
-                        .add_sized(Vec2::new(28.0, 28.0), egui::Button::new("▶"))
-                        .on_hover_text("Expandir categorias")
-                        .clicked()
-                    {
-                        app.theater_mode = false;
-                        app.config.data.settings.categories_collapsed = false;
-                        app.config.save();
-                    }
-                } else {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .small_button("◀")
-                            .on_hover_text("Recolher barra de categorias")
-                            .clicked()
-                        {
-                            app.config.data.settings.categories_collapsed = true;
-                            app.config.save();
-                        }
-                        ui.label(RichText::new("CATEGORIAS").strong().size(11.5).color(pal.text_muted));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Frame::none()
+                        .fill(pal.bg_panel)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(egui::Margin::symmetric(3.0, 6.0))
+                        .show(ui, |ui| {
                             if ui
-                                .checkbox(&mut app.show_hidden_categories, "Ocultas")
-                                .changed()
+                                .add_sized(Vec2::new(28.0, 28.0), egui::Button::new("▶"))
+                                .on_hover_text(if app.theater_mode {
+                                    "Voltar ao Modo Normal e exibir categorias (W)"
+                                } else {
+                                    "Expandir barra de categorias"
+                                })
+                                .clicked()
                             {
-                                app.reload_catalog_lists();
+                                app.theater_mode = false;
+                                app.config.data.settings.categories_collapsed = false;
+                                app.config.save();
                             }
                         });
-                    });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.cat_filter_query)
-                            .desired_width(cat_w - 8.0)
-                            .hint_text("Filtrar categoria..."),
-                    );
-                    ui.add_space(4.0);
-                    let cat_q = normalize_search_text(&app.cat_filter_query);
-
-                    egui::ScrollArea::vertical()
-                        .id_salt("live_cats_scroll")
-                        .auto_shrink([false, false])
+                } else {
+                    egui::Frame::none()
+                        .fill(pal.bg_panel)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(egui::Margin::same(8.0))
                         .show(ui, |ui| {
-                            if cat_q.is_empty() {
-                                let sel_all = app.selected_live_cat == "ALL";
+                            ui.set_min_height((total_h - 18.0).max(120.0));
+                            let inner_cat_w = (cat_w - 18.0).max(140.0);
+                            ui.set_width(inner_cat_w);
+
+                            ui.horizontal(|ui| {
                                 if ui
-                                    .selectable_label(sel_all, format!("Todos os Canais ({})", app.live_total_count))
+                                    .small_button("◀")
+                                    .on_hover_text("Recolher barra de categorias")
                                     .clicked()
                                 {
-                                    select_cat = Some("ALL".to_string());
+                                    app.config.data.settings.categories_collapsed = true;
+                                    app.config.save();
                                 }
-                                let sel_rec = app.selected_live_cat == "RECENTS";
-                                if ui.selectable_label(sel_rec, "Recentes (Últimos 10)").clicked() {
-                                    select_cat = Some("RECENTS".to_string());
-                                }
-                                ui.separator();
-                            }
-
-                            for cat in &app.live_categories {
-                                if !cat_q.is_empty() && !normalize_search_text(&cat.name).contains(&cat_q) {
-                                    continue;
-                                }
-                                let prefix = if cat.is_pinned {
-                                    "★ "
-                                } else if cat.is_hidden {
-                                    "[Oculta] "
-                                } else {
-                                    ""
-                                };
-                                let label = format!("{prefix}{} ({})", cat.name, cat.item_count);
-                                let resp = ui.selectable_label(app.selected_live_cat == cat.id, label);
-                                if resp.clicked() {
-                                    select_cat = Some(cat.id.clone());
-                                }
-                                resp.context_menu(|ui| {
+                                ui.label(
+                                    RichText::new("CATEGORIAS")
+                                        .strong()
+                                        .size(11.0)
+                                        .color(pal.text_muted),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if ui
-                                        .button(if cat.is_pinned {
-                                            "Desafixar do topo"
-                                        } else {
-                                            "Fixar no topo"
-                                        })
-                                        .clicked()
+                                        .checkbox(&mut app.show_hidden_categories, "Ocultas")
+                                        .changed()
                                     {
-                                        toggle_pin = Some(cat.id.clone());
-                                        ui.close_menu();
-                                    }
-                                    if ui
-                                        .button(if cat.is_hidden {
-                                            "Reexibir categoria"
-                                        } else {
-                                            "Ocultar categoria"
-                                        })
-                                        .clicked()
-                                    {
-                                        toggle_hide = Some(cat.id.clone());
-                                        ui.close_menu();
+                                        app.reload_catalog_lists();
                                     }
                                 });
-                            }
+                            });
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.cat_filter_query)
+                                    .desired_width(inner_cat_w)
+                                    .hint_text("Filtrar categoria..."),
+                            );
+                            ui.add_space(6.0);
+                            let cat_q = normalize_search_text(&app.cat_filter_query);
+
+                            egui::ScrollArea::vertical()
+                                .id_salt("live_cats_scroll")
+                                .max_height((total_h - 92.0).max(120.0))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if cat_q.is_empty() {
+                                        if sidebar_category_row(
+                                            ui,
+                                            ("live_cat", "ALL"),
+                                            "Todos os Canais",
+                                            Some(app.live_total_count),
+                                            app.selected_live_cat == "ALL",
+                                            pal,
+                                        )
+                                        .clicked()
+                                        {
+                                            select_cat = Some("ALL".to_string());
+                                        }
+                                        if sidebar_category_row(
+                                            ui,
+                                            ("live_cat", "RECENTS"),
+                                            "Recentes (Últimos 10)",
+                                            None,
+                                            app.selected_live_cat == "RECENTS",
+                                            pal,
+                                        )
+                                        .clicked()
+                                        {
+                                            select_cat = Some("RECENTS".to_string());
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.separator();
+                                        ui.add_space(4.0);
+                                    }
+
+                                    for cat in &app.live_categories {
+                                        if !cat_q.is_empty()
+                                            && !normalize_search_text(&cat.name).contains(&cat_q)
+                                        {
+                                            continue;
+                                        }
+                                        let prefix = if cat.is_pinned {
+                                            "★ "
+                                        } else if cat.is_hidden {
+                                            "[Oculta] "
+                                        } else {
+                                            ""
+                                        };
+                                        let label = format!("{prefix}{}", cat.name);
+                                        let resp = sidebar_category_row(
+                                            ui,
+                                            ("live_cat", &cat.id),
+                                            &label,
+                                            Some(cat.item_count),
+                                            app.selected_live_cat == cat.id,
+                                            pal,
+                                        );
+                                        if resp.clicked() {
+                                            select_cat = Some(cat.id.clone());
+                                        }
+                                        resp.context_menu(|ui| {
+                                            if ui
+                                                .button(if cat.is_pinned {
+                                                    "Desafixar do topo"
+                                                } else {
+                                                    "Fixar no topo"
+                                                })
+                                                .clicked()
+                                            {
+                                                toggle_pin = Some(cat.id.clone());
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .button(if cat.is_hidden {
+                                                    "Reexibir categoria"
+                                                } else {
+                                                    "Ocultar categoria"
+                                                })
+                                                .clicked()
+                                            {
+                                                toggle_hide = Some(cat.id.clone());
+                                                ui.close_menu();
+                                            }
+                                        });
+                                    }
+                                });
                         });
                 }
             },
@@ -351,64 +511,89 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                 ui.allocate_exact_size(Vec2::new(6.0, total_h), Sense::click_and_drag());
             let spl_resp = spl_resp.on_hover_cursor(CursorIcon::ResizeHorizontal);
             ui.painter().line_segment(
-                [Pos2::new(spl_r.center().x, spl_r.top()), Pos2::new(spl_r.center().x, spl_r.bottom())],
+                [Pos2::new(spl_r.center().x, spl_r.top() + 8.0), Pos2::new(spl_r.center().x, spl_r.bottom() - 8.0)],
                 Stroke::new(
                     if spl_resp.hovered() || spl_resp.dragged() { 2.0_f32 } else { 1.0_f32 },
-                    if spl_resp.hovered() || spl_resp.dragged() { pal.accent } else { pal.border },
+                    if spl_resp.hovered() || spl_resp.dragged() { pal.accent } else { Color32::TRANSPARENT },
                 ),
             );
             if spl_resp.dragged() {
                 app.config.data.settings.cat_panel_width =
-                    (app.config.data.settings.cat_panel_width + spl_resp.drag_delta().x).clamp(165.0, 380.0);
+                    (app.config.data.settings.cat_panel_width + spl_resp.drag_delta().x).clamp(185.0, 380.0);
             }
             if spl_resp.drag_stopped() {
                 app.config.save();
             }
             if spl_resp.double_clicked() {
-                app.config.data.settings.cat_panel_width = 225.0;
+                app.config.data.settings.cat_panel_width = 235.0;
                 app.config.save();
             }
         } else {
-            ui.separator();
+            ui.add_space(4.0);
         }
 
-        // ===== ZONE 2: Virtualized Channel List =====
+        // ===== ZONE 2: Modern Segmented Filter Bar + Virtualized Channel Cards =====
         ui.allocate_ui_with_layout(
             Vec2::new(list_w, total_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 ui.set_max_width(list_w);
-                ui.horizontal_wrapped(|ui| {
-                    for &qf in QualityFilter::all() {
-                        let active = app.config.data.settings.quality_filter == qf;
-                        if ui.selectable_label(active, qf.label()).clicked() {
-                            app.config.data.settings.quality_filter = qf;
-                            app.config.save();
-                            app.reload_live_streams();
-                        }
-                    }
-                    ui.separator();
-                    let sort_lbl = format!("↕ {}", app.config.data.settings.sort_mode.label());
-                    if ui.small_button(sort_lbl).clicked() {
-                        app.config.data.settings.sort_mode = app.config.data.settings.sort_mode.next();
-                        app.config.save();
-                        app.reload_live_streams();
-                    }
-                    if ui
-                        .small_button("Afiliadas")
-                        .on_hover_text("Escolher afiliada única (Globo, SBT, Record, Band...)")
-                        .clicked()
-                    {
-                        app.show_affiliates_dialog = true;
-                    }
-                });
-                ui.add_space(4.0);
+
+                // Clean segmented filter bar inside subtle surface
+                egui::Frame::none()
+                    .fill(pal.bg_panel)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(9.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.set_width((list_w - 18.0).max(180.0));
+                        ui.horizontal_wrapped(|ui| {
+                            for &qf in QualityFilter::all() {
+                                let active = app.config.data.settings.quality_filter == qf;
+                                let btn = egui::Button::new(
+                                    RichText::new(qf.label())
+                                        .size(12.2)
+                                        .color(if active { Color32::WHITE } else { pal.text_secondary }),
+                                )
+                                .fill(if active { pal.accent_soft } else { Color32::TRANSPARENT })
+                                .stroke(if active {
+                                    Stroke::new(1.0_f32, pal.accent)
+                                } else {
+                                    Stroke::NONE
+                                })
+                                .rounding(Rounding::same(6.0));
+                                if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    app.config.data.settings.quality_filter = qf;
+                                    app.config.save();
+                                    app.reload_live_streams();
+                                }
+                            }
+                            ui.separator();
+                            let sort_lbl = format!("↕ {}", app.config.data.settings.sort_mode.label());
+                            if ui.small_button(sort_lbl).clicked() {
+                                app.config.data.settings.sort_mode = app.config.data.settings.sort_mode.next();
+                                app.config.save();
+                                app.reload_live_streams();
+                            }
+                            if ui
+                                .small_button("Afiliadas")
+                                .on_hover_text("Escolher afiliada única (Globo, SBT, Record, Band...)")
+                                .clicked()
+                            {
+                                app.show_affiliates_dialog = true;
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
 
                 if app.live_streams.is_empty() {
                     ui.add_space(32.0);
-                    ui.label(RichText::new("Nenhum canal encontrado com os filtros atuais.").color(pal.text_muted));
+                    ui.label(
+                        RichText::new("Nenhum canal encontrado com os filtros atuais.")
+                            .color(pal.text_muted),
+                    );
                 } else {
-                    let row_h = 54.0f32;
+                    let row_h = 58.0_f32;
                     let now_ms = Utc::now().timestamp_millis();
                     let active_id = app
                         .playback
@@ -422,9 +607,13 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                         .show_rows(ui, row_h, app.live_streams.len(), |ui, range| {
                             for idx in range {
                                 let ch = &app.live_streams[idx];
-                                let (rect, _) = ui.allocate_exact_size(
+                                let (slot, _) = ui.allocate_exact_size(
                                     Vec2::new((ui.available_width() - 4.0).max(160.0), row_h),
                                     Sense::hover(),
+                                );
+                                let rect = Rect::from_min_max(
+                                    Pos2::new(slot.left(), slot.top() + 2.0),
+                                    Pos2::new(slot.right(), slot.bottom() - 2.0),
                                 );
                                 let resp = ui
                                     .interact(
@@ -442,27 +631,35 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                                 } else {
                                     pal.bg_card
                                 };
-                                ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
+                                ui.painter().rect_filled(rect, Rounding::same(9.0), bg);
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    Rounding::same(9.0),
+                                    Stroke::new(
+                                        if is_playing { 1.2_f32 } else { 0.8_f32 },
+                                        if is_playing { pal.accent } else { pal.border },
+                                    ),
+                                );
                                 if is_playing {
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        Rounding::same(8.0),
-                                        Stroke::new(1.2_f32, pal.accent),
+                                    let bar = Rect::from_min_size(
+                                        Pos2::new(rect.left() + 1.0, rect.top() + 8.0),
+                                        Vec2::new(3.5, rect.height() - 16.0),
                                     );
+                                    ui.painter().rect_filled(bar, Rounding::same(2.0), pal.accent);
                                 }
 
                                 // Channel number
                                 ui.painter().text(
-                                    Pos2::new(rect.left() + 10.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
+                                    Pos2::new(rect.left() + 12.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
                                     format!("{:03}", idx + 1),
-                                    FontId::monospace(12.0),
+                                    FontId::monospace(11.5),
                                     if is_playing { pal.accent } else { pal.text_muted },
                                 );
 
-                                // Logo
+                                // Soft rounded logo container
                                 let logo_rect = Rect::from_min_size(
-                                    Pos2::new(rect.left() + 40.0, rect.center().y - 18.0),
+                                    Pos2::new(rect.left() + 42.0, rect.center().y - 18.0),
                                     Vec2::splat(36.0),
                                 );
                                 if let Some(tex) = app.artwork.get_or_request(
@@ -472,22 +669,27 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                                     StreamType::Live,
                                     96,
                                 ) {
+                                    ui.painter().rect_filled(
+                                        logo_rect,
+                                        Rounding::same(7.0),
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+                                    );
                                     ui.painter().image(
                                         tex.id(),
-                                        logo_rect,
+                                        logo_rect.shrink(3.0),
                                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                         Color32::WHITE,
                                     );
                                 } else {
-                                    paint_monogram(ui, logo_rect, &ch.name, false, 6.0);
+                                    paint_monogram(ui, logo_rect, &ch.name, false, 7.0);
                                 }
 
-                                // Live GPU vector dot when playing (never a □ glyph!)
+                                // Live dot when playing
                                 let mut text_left = logo_rect.right() + 10.0;
                                 if is_playing {
                                     ui.painter().circle_filled(
-                                        Pos2::new(text_left + 4.0, rect.top() + 17.0),
-                                        4.0,
+                                        Pos2::new(text_left + 4.0, rect.top() + 16.0),
+                                        3.8,
                                         pal.live_red,
                                     );
                                     text_left += 13.0;
@@ -499,58 +701,77 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                                 } else {
                                     clean_name
                                 };
-                                let right_reserve = if q_tag.is_some() { 76.0 } else { 28.0 };
+                                let right_reserve = if q_tag.is_some() { 78.0 } else { 30.0 };
                                 let text_clip = Rect::from_min_max(
-                                    Pos2::new(text_left, rect.top() + 3.0),
-                                    Pos2::new((rect.right() - right_reserve).max(text_left + 20.0), rect.bottom() - 3.0),
+                                    Pos2::new(text_left, rect.top() + 2.0),
+                                    Pos2::new(
+                                        (rect.right() - right_reserve).max(text_left + 20.0),
+                                        rect.bottom() - 2.0,
+                                    ),
                                 );
                                 ui.painter().with_clip_rect(text_clip).text(
-                                    Pos2::new(text_left, rect.top() + 17.0),
-                                    egui::Align2::LEFT_CENTER,
+                                    Pos2::new(text_left, rect.top() + 16.0),
+                                    Align2::LEFT_CENTER,
                                     title_str,
-                                    FontId::proportional(13.5),
-                                    pal.text_primary,
+                                    FontId::proportional(13.2),
+                                    Color32::WHITE,
                                 );
 
-                                // Live EPG snippet (XMLTV or cached Xtream short EPG)
-                                let epg_line = app
-                                    .current_epg_for_channel(ch)
-                                    .now
-                                    .map(|p| {
-                                        let pct = (p.progress_at(now_ms) * 100.0) as i32;
-                                        format!("{} ({pct}%)", p.title)
-                                    })
-                                    .unwrap_or_else(|| "Clique 1x: Prévia | 2x: Tela Cheia".to_string());
-                                ui.painter().with_clip_rect(text_clip).text(
-                                    Pos2::new(logo_rect.right() + 10.0, rect.bottom() - 14.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    epg_line,
-                                    FontId::proportional(11.5),
-                                    pal.text_muted,
-                                );
+                                // Live EPG title + slim progress bar on channel card
+                                let epg_now = app.current_epg_for_channel(ch).now;
+                                let epg_x = logo_rect.right() + 10.0;
+                                let epg_w = (rect.right() - right_reserve - epg_x).max(40.0);
+                                if let Some(prog) = epg_now {
+                                    ui.painter().with_clip_rect(text_clip).text(
+                                        Pos2::new(epg_x, rect.top() + 33.0),
+                                        Align2::LEFT_CENTER,
+                                        format!("{}  •  {}", prog.title, fmt_hhmm(prog.end_ms)),
+                                        FontId::proportional(11.2),
+                                        pal.text_secondary,
+                                    );
+                                    let bar_r = Rect::from_min_size(
+                                        Pos2::new(epg_x, rect.bottom() - 7.5),
+                                        Vec2::new(epg_w.min(180.0), 3.0),
+                                    );
+                                    progress_bar_slim(ui, bar_r, prog.progress_at(now_ms), pal.accent);
+                                } else {
+                                    ui.painter().with_clip_rect(text_clip).text(
+                                        Pos2::new(epg_x, rect.top() + 35.0),
+                                        Align2::LEFT_CENTER,
+                                        "Clique 1x: Prévia  •  2x: Tela Cheia",
+                                        FontId::proportional(11.0),
+                                        pal.text_muted,
+                                    );
+                                }
 
+                                // Color-coded quality badge (4K gold, FHD cyan, HD green, SD muted slate)
                                 if let Some(tag) = q_tag {
+                                    let (qbg, qfg) = quality_badge_colors(tag);
                                     let q_rect = Rect::from_min_size(
                                         Pos2::new(rect.right() - 68.0, rect.center().y - 9.0),
                                         Vec2::new(36.0, 18.0),
                                     );
-                                    ui.painter().rect_filled(
+                                    ui.painter().rect_filled(q_rect, Rounding::same(5.0), qbg);
+                                    ui.painter().rect_stroke(
                                         q_rect,
-                                        Rounding::same(4.0),
-                                        Color32::from_rgba_unmultiplied(14, 165, 233, 38),
+                                        Rounding::same(5.0),
+                                        Stroke::new(
+                                            0.8_f32,
+                                            Color32::from_rgba_unmultiplied(qfg.r(), qfg.g(), qfg.b(), 65),
+                                        ),
                                     );
                                     ui.painter().text(
                                         q_rect.center(),
-                                        egui::Align2::CENTER_CENTER,
+                                        Align2::CENTER_CENTER,
                                         tag,
                                         FontId::proportional(10.0),
-                                        pal.accent,
+                                        qfg,
                                     );
                                 }
                                 if ch.is_favorite {
                                     ui.painter().text(
                                         Pos2::new(rect.right() - 16.0, rect.center().y),
-                                        egui::Align2::CENTER_CENTER,
+                                        Align2::CENTER_CENTER,
                                         "★",
                                         FontId::proportional(15.0),
                                         pal.gold,
@@ -610,47 +831,51 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                 ui.allocate_exact_size(Vec2::new(6.0, total_h), Sense::click_and_drag());
             let spl_resp = spl_resp.on_hover_cursor(CursorIcon::ResizeHorizontal);
             ui.painter().line_segment(
-                [Pos2::new(spl_r.center().x, spl_r.top()), Pos2::new(spl_r.center().x, spl_r.bottom())],
+                [Pos2::new(spl_r.center().x, spl_r.top() + 8.0), Pos2::new(spl_r.center().x, spl_r.bottom() - 8.0)],
                 Stroke::new(
                     if spl_resp.hovered() || spl_resp.dragged() { 2.0_f32 } else { 1.0_f32 },
-                    if spl_resp.hovered() || spl_resp.dragged() { pal.accent } else { pal.border },
+                    if spl_resp.hovered() || spl_resp.dragged() { pal.accent } else { Color32::TRANSPARENT },
                 ),
             );
             if spl_resp.dragged() {
                 app.config.data.settings.preview_panel_width =
                     (app.config.data.settings.preview_panel_width - spl_resp.drag_delta().x)
-                        .clamp(310.0, (total_w * 0.56).max(340.0));
+                        .clamp(330.0, (total_w * 0.54).max(360.0));
             }
             if spl_resp.drag_stopped() {
                 app.config.save();
             }
             if spl_resp.double_clicked() {
-                app.config.data.settings.preview_panel_width = 440.0;
+                app.config.data.settings.preview_panel_width = 450.0;
                 app.config.save();
             }
         } else {
-            ui.separator();
+            ui.add_space(6.0);
         }
 
-        // ===== ZONE 3: Mini-Player / Theater GPU Preview + Live Controls + Wrapped EPG =====
-        let inner_w = (preview_w - 14.0).max(260.0);
+        // ===== ZONE 3: Sleek Mini-Player / Theater GPU Preview + Clean Controls + EPG Card =====
+        let inner_w = (preview_w - 10.0).max(280.0);
         ui.allocate_ui_with_layout(
             Vec2::new(preview_w, total_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 ui.set_max_width(inner_w);
-                let max_video_h = if app.theater_mode { total_h * 0.68 } else { total_h * 0.46 };
-                let video_h = (inner_w * 9.0 / 16.0).min(max_video_h).max(165.0);
+                let max_video_h = if app.theater_mode {
+                    (total_h - 140.0).max(240.0).min(total_h * 0.68)
+                } else {
+                    total_h * 0.45
+                };
+                let video_h = (inner_w * 9.0 / 16.0).min(max_video_h).max(168.0);
                 let (video_rect, video_resp) =
                     ui.allocate_exact_size(Vec2::new(inner_w, video_h), Sense::click());
-                ui.painter().rect_filled(video_rect, Rounding::same(8.0), Color32::BLACK);
+                ui.painter().rect_filled(video_rect, Rounding::same(10.0), Color32::BLACK);
 
                 if app.playback.is_some() && app.mpv.is_available() {
                     app.mpv.paint_video_in_rect(ui, video_rect);
                 } else {
                     ui.painter().text(
                         video_rect.center(),
-                        egui::Align2::CENTER_CENTER,
+                        Align2::CENTER_CENTER,
                         if app.mpv.is_available() {
                             "Selecione um canal para assistir"
                         } else {
@@ -660,12 +885,49 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
                         pal.text_muted,
                     );
                 }
-                ui.painter().rect_stroke(video_rect, Rounding::same(8.0), Stroke::new(1.0_f32, pal.border));
+
+                // Compact short-codec resolution badge overlaid cleanly at top-right of video (NEVER clips!)
+                if app.playback.is_some() && app.stats.width > 0 && app.stats.height > 0 {
+                    let codec = short_codec_label(&app.stats.video_codec);
+                    let fps_s = if app.stats.fps > 1.0 {
+                        format!(" • {:.0}fps", app.stats.fps)
+                    } else {
+                        String::new()
+                    };
+                    let c_s = if !codec.is_empty() {
+                        format!(" • {codec}")
+                    } else {
+                        String::new()
+                    };
+                    let badge_txt = format!("{}p{fps_s}{c_s}", app.stats.height);
+                    let badge_w = (badge_txt.len() as f32 * 6.4 + 14.0).clamp(58.0, inner_w - 16.0);
+                    let badge_r = Rect::from_min_size(
+                        Pos2::new(video_rect.right() - badge_w - 8.0, video_rect.top() + 8.0),
+                        Vec2::new(badge_w, 20.0),
+                    );
+                    ui.painter().rect_filled(
+                        badge_r,
+                        Rounding::same(5.0),
+                        Color32::from_rgba_unmultiplied(6, 10, 18, 178),
+                    );
+                    ui.painter().text(
+                        badge_r.center(),
+                        Align2::CENTER_CENTER,
+                        badge_txt,
+                        FontId::monospace(10.5),
+                        pal.green,
+                    );
+                }
+                ui.painter().rect_stroke(
+                    video_rect,
+                    Rounding::same(10.0),
+                    Stroke::new(1.0_f32, pal.border),
+                );
 
                 if video_resp.double_clicked() && app.playback.is_some() {
-                    app.enter_fullscreen(ui.ctx());
+                    app.toggle_os_fullscreen(ui.ctx());
                 }
-                // Mouse wheel over preview video adjusts volume directly!
+                // Mouse wheel over preview video adjusts volume directly
                 if video_resp.hovered() && app.playback.is_some() {
                     let sy = ui.input(|i| i.raw_scroll_delta.y);
                     if sy.abs() > 1.0 {
@@ -675,192 +937,294 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
 
                 ui.add_space(6.0);
 
-                // Direct PC Desktop Volume + Pause + Real Stream Quality Bar right below preview
-                if app.playback.is_some() {
-                    ui.horizontal(|ui| {
-                        let play_lbl = if app.stats.paused { "▶" } else { "⏸" };
-                        if ui.small_button(play_lbl).on_hover_text("Play / Pausar (Espaço)").clicked() {
-                            app.mpv.toggle_pause();
-                        }
-                        let mute_lbl = if app.config.data.settings.muted || app.config.data.settings.volume <= 0.1 {
-                            "Mudo"
-                        } else {
-                            "Som"
-                        };
-                        if ui.small_button(mute_lbl).on_hover_text("Mutar (M)").clicked() {
-                            app.toggle_mute();
-                        }
-                        let mut vol = app.config.data.settings.volume;
-                        if ui
-                            .add_sized(
-                                Vec2::new(88.0, 16.0),
-                                egui::Slider::new(&mut vol, 0.0..=150.0).show_value(false),
-                            )
-                            .changed()
-                        {
-                            app.set_volume(vol);
-                        }
-                        ui.label(RichText::new(format!("{:.0}%", app.config.data.settings.volume)).size(11.5).color(pal.text_muted));
+                // Always-visible Control Strip directly under the video (no scrolling required, including Exit Theater!)
+                egui::Frame::none()
+                    .fill(pal.bg_panel)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(9.0))
+                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.set_width((inner_w - 18.0).max(240.0));
+                        ui.horizontal(|ui| {
+                            if app.playback.is_some() {
+                                let play_lbl = if app.stats.paused { "▶" } else { "||" };
+                                if ui
+                                    .small_button(play_lbl)
+                                    .on_hover_text("Play / Pausar (Espaço)")
+                                    .clicked()
+                                {
+                                    app.mpv.toggle_pause();
+                                }
+                                let muted = app.config.data.settings.muted
+                                    || app.config.data.settings.volume <= 0.1;
+                                if ui
+                                    .small_button(if muted { "Mudo" } else { "Som" })
+                                    .on_hover_text("Mutar (M)")
+                                    .clicked()
+                                {
+                                    app.toggle_mute();
+                                }
+                                let mut vol = app.config.data.settings.volume;
+                                if ui
+                                    .add_sized(
+                                        Vec2::new(78.0, 16.0),
+                                        egui::Slider::new(&mut vol, 0.0..=150.0).show_value(false),
+                                    )
+                                    .changed()
+                                {
+                                    app.set_volume(vol);
+                                }
+                                ui.label(
+                                    RichText::new(format!("{:.0}%", app.config.data.settings.volume))
+                                        .size(11.0)
+                                        .color(pal.text_muted),
+                                );
+                            }
 
-                        // Real detected video resolution / FPS / codec badge
-                        if app.stats.width > 0 && app.stats.height > 0 {
-                            let fps_s = if app.stats.fps > 1.0 {
-                                format!(" {:.0}fps", app.stats.fps)
-                            } else {
-                                String::new()
-                            };
-                            let vc = if !app.stats.video_codec.is_empty() {
-                                format!(" {}", app.stats.video_codec.to_uppercase())
-                            } else {
-                                String::new()
-                            };
-                            ui.label(
-                                RichText::new(format!("{}p{fps_s}{vc}", app.stats.height))
-                                    .size(11.0)
-                                    .strong()
-                                    .color(pal.green),
-                            );
-                        }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if app.playback.is_some()
+                                    && ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Tela Cheia")
+                                                    .strong()
+                                                    .size(12.0)
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(pal.accent)
+                                            .rounding(Rounding::same(6.0)),
+                                        )
+                                        .on_hover_text("Expandir para Tela Cheia (F ou clique duplo no vídeo)")
+                                        .clicked()
+                                {
+                                    app.toggle_os_fullscreen(ui.ctx());
+                                }
+
+                                let theater_btn = if app.theater_mode {
+                                    egui::Button::new(
+                                        RichText::new("← Modo Normal (W)")
+                                            .strong()
+                                            .size(12.0)
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(pal.accent_soft)
+                                    .stroke(Stroke::new(1.0_f32, pal.accent))
+                                    .rounding(Rounding::same(6.0))
+                                } else {
+                                    egui::Button::new(RichText::new("Teatro (W)").size(12.0))
+                                        .rounding(Rounding::same(6.0))
+                                };
+                                if ui
+                                    .add(theater_btn)
+                                    .on_hover_text("Alternar Modo Teatro / Modo Normal (tecla W)")
+                                    .clicked()
+                                {
+                                    app.theater_mode = !app.theater_mode;
+                                }
+                            });
+                        });
                     });
-                    ui.add_space(4.0);
-                }
 
-                // Scrollable info & action controls inside preview column (NEVER overflows right edge!)
+                ui.add_space(6.0);
+
+                // Scrollable EPG Info Card & Clean Actions
                 egui::ScrollArea::vertical()
                     .id_salt("live_preview_info_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_width((inner_w - 8.0).max(220.0));
+                        ui.set_width((inner_w - 6.0).max(240.0));
                         if let Some(pb) = app.playback.clone() {
                             let ch = &pb.item;
-                            ui.horizontal_wrapped(|ui| {
-                                let (_, qtag) = split_channel_quality(&ch.name);
-                                ui.label(RichText::new(&ch.name).strong().size(15.5).color(pal.text_primary));
-                                if let Some(t) = qtag {
-                                    quality_badge(ui, t);
-                                }
-                                if ch.tv_archive {
-                                    ui.label(RichText::new("↺ Catch-up").color(pal.accent).size(12.0));
-                                }
-                            });
+                            let (clean_name, qtag) = split_channel_quality(&ch.name);
 
-                            if let Some(status) = &pb.status_banner {
-                                ui.add(egui::Label::new(RichText::new(status).color(pal.gold).size(12.0)).wrap());
-                            }
+                            egui::Frame::none()
+                                .fill(pal.bg_card)
+                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                .rounding(Rounding::same(10.0))
+                                .inner_margin(egui::Margin::same(12.0))
+                                .show(ui, |ui| {
+                                    ui.set_width((inner_w - 32.0).max(210.0));
 
-                            ui.add_space(4.0);
-                            let epg = app.current_epg_for_channel(ch);
-                            let now_ms = Utc::now().timestamp_millis();
-                            if let Some(now_p) = &epg.now {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("AGORA: {}", now_p.title))
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(&clean_name)
+                                                .strong()
+                                                .size(15.5)
+                                                .color(Color32::WHITE),
+                                        );
+                                        if let Some(t) = qtag {
+                                            quality_badge(ui, t);
+                                        }
+                                        if ch.tv_archive {
+                                            ui.label(
+                                                RichText::new("↺ Catch-up")
+                                                    .color(pal.accent)
+                                                    .size(11.5),
+                                            );
+                                        }
+                                    });
+
+                                    if let Some(status) = &pb.status_banner {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(status).color(pal.gold).size(12.0),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+
+                                    ui.add_space(6.0);
+                                    let epg = app.current_epg_for_channel(ch);
+                                    let now_ms = Utc::now().timestamp_millis();
+                                    if let Some(now_p) = &epg.now {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&now_p.title)
+                                                    .strong()
+                                                    .size(13.8)
+                                                    .color(pal.accent),
+                                            )
+                                            .wrap(),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "AGORA  •  {}",
+                                                now_p.time_range_str()
+                                            ))
+                                            .size(11.5)
+                                            .color(pal.text_muted),
+                                        );
+                                        ui.add_space(4.0);
+                                        let (bar_r, _) = ui.allocate_exact_size(
+                                            Vec2::new((inner_w - 42.0).max(160.0), 4.5),
+                                            Sense::hover(),
+                                        );
+                                        progress_bar_slim(ui, bar_r, now_p.progress_at(now_ms), pal.accent);
+                                        if !now_p.description.is_empty() {
+                                            ui.add_space(6.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&now_p.description)
+                                                        .size(12.0)
+                                                        .color(pal.text_secondary),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Sem programação no guia no momento.")
+                                                .size(12.0)
+                                                .color(pal.text_muted),
+                                        );
+                                    }
+                                    if let Some(next_p) = &epg.next {
+                                        ui.add_space(6.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "A SEGUIR ({})  •  {}",
+                                                    fmt_hhmm(next_p.start_ms),
+                                                    next_p.title
+                                                ))
+                                                .size(12.0)
+                                                .color(pal.text_secondary),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+
+                                    ui.add_space(10.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+
+                                    // Clean 4-item action bar (no 9-button clutter!)
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("Guia 24h / Replay").clicked() {
+                                            epg_ch = Some(ch.clone());
+                                        }
+                                        if ui
+                                            .button(if ch.is_favorite {
+                                                "★ Favorito"
+                                            } else {
+                                                "☆ Favoritar"
+                                            })
+                                            .clicked()
+                                        {
+                                            fav_ch = Some(ch.clone());
+                                        }
+                                        if ui
+                                            .button(if app.is_recording {
+                                                "Parar REC ■"
+                                            } else {
+                                                "Gravar DVR"
+                                            })
+                                            .clicked()
+                                        {
+                                            app.toggle_recording();
+                                        }
+                                        ui.menu_button("Mais ▾", |ui| {
+                                            ui.set_min_width(190.0);
+                                            if ui.button("Captura de Tela (F12)").clicked() {
+                                                app.take_screenshot();
+                                                ui.close_menu();
+                                            }
+                                            let proto = if pb.using_hls {
+                                                "Trocar para MPEG-TS (.ts)"
+                                            } else {
+                                                "Trocar para HLS (.m3u8)"
+                                            };
+                                            if ui.button(proto).clicked() {
+                                                app.toggle_live_protocol();
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Reconectar Stream (R)").clicked() {
+                                                app.manual_reconnect();
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Abrir no Player Externo").clicked() {
+                                                ext_play_ch = Some(ch.clone());
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                            if ui.button("Parar Reprodução").clicked() {
+                                                app.stop_playback();
+                                                ui.close_menu();
+                                            }
+                                        });
+                                    });
+                                });
+                        } else {
+                            egui::Frame::none()
+                                .fill(pal.bg_card)
+                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                .rounding(Rounding::same(10.0))
+                                .inner_margin(egui::Margin::same(12.0))
+                                .show(ui, |ui| {
+                                    ui.set_width((inner_w - 32.0).max(210.0));
+                                    ui.label(
+                                        RichText::new("Atalhos Rápidos no Windows")
                                             .strong()
-                                            .color(pal.accent),
-                                    )
-                                    .wrap(),
-                                );
-                                ui.label(RichText::new(now_p.time_range_str()).size(12.0).color(pal.text_muted));
-                                let (bar_r, _) =
-                                    ui.allocate_exact_size(Vec2::new((inner_w - 16.0).max(160.0), 5.0), Sense::hover());
-                                progress_bar_slim(ui, bar_r, now_p.progress_at(now_ms), pal.accent);
-                                if !now_p.description.is_empty() {
+                                            .color(pal.text_primary),
+                                    );
                                     ui.add_space(4.0);
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(&now_p.description)
-                                                .size(12.0)
-                                                .color(pal.text_secondary),
+                                            RichText::new(
+                                                "• Clique 1x: Prévia  |  2x ou F: Tela Cheia\n\
+                                                 • W: Alternar Modo Teatro / Modo Normal\n\
+                                                 • ◀ (no player ao vivo): Mini-Guia SKY com EPG\n\
+                                                 • T: Mini-Player PiP sem bordas (arrastável)\n\
+                                                 • Roda do mouse no vídeo: Volume  |  M: Mudo\n\
+                                                 • Ctrl+F: Busca Global  |  Ctrl+1..6: Abas\n\
+                                                 • F12: Print  |  Arraste .srt ou .m3u na janela",
+                                            )
+                                            .size(12.0)
+                                            .color(pal.text_muted),
                                         )
                                         .wrap(),
                                     );
-                                }
-                            } else {
-                                ui.label(
-                                    RichText::new("Sem programação no guia no momento.")
-                                        .size(12.0)
-                                        .color(pal.text_muted),
-                                );
-                            }
-                            if let Some(next_p) = &epg.next {
-                                ui.add_space(4.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!(
-                                            "A SEGUIR ({}): {}",
-                                            fmt_hhmm(next_p.start_ms),
-                                            next_p.title
-                                        ))
-                                        .size(12.0)
-                                        .color(pal.text_secondary),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-
-                            ui.add_space(10.0);
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new("Tela Cheia (F)").strong().color(Color32::WHITE))
-                                            .fill(pal.accent),
-                                    )
-                                    .clicked()
-                                {
-                                    app.enter_fullscreen(ui.ctx());
-                                }
-                                let theater_lbl = if app.theater_mode { "Sair Teatro (W)" } else { "Teatro (W)" };
-                                if ui.button(theater_lbl).clicked() {
-                                    app.theater_mode = !app.theater_mode;
-                                }
-                                if ui.button("Guia 24h / Replay").clicked() {
-                                    epg_ch = Some(ch.clone());
-                                }
-                                if ui
-                                    .button(if ch.is_favorite { "★ Favorito" } else { "☆ Favoritar" })
-                                    .clicked()
-                                {
-                                    fav_ch = Some(ch.clone());
-                                }
-                                let proto = if pb.using_hls { "HLS / TS" } else { "TS / HLS" };
-                                if ui.button(proto).on_hover_text("Alternar MPEG-TS e HLS").clicked() {
-                                    app.toggle_live_protocol();
-                                }
-                                let rec_btn = if app.is_recording { "Parar REC" } else { "Gravar (DVR)" };
-                                if ui.button(rec_btn).clicked() {
-                                    app.toggle_recording();
-                                }
-                                if ui.button("Print (F12)").clicked() {
-                                    app.take_screenshot();
-                                }
-                                if ui.button("Reconectar").clicked() {
-                                    app.manual_reconnect();
-                                }
-                                if ui.button("Parar").clicked() {
-                                    app.stop_playback();
-                                }
-                            });
-                        } else {
-                            ui.label(
-                                RichText::new("Atalhos Rápidos no Windows:")
-                                    .strong()
-                                    .color(pal.text_secondary),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(
-                                        "• Clique 1x: Prévia | Clique 2x ou F: Tela Cheia\n\
-                                         • W: Modo Teatro (vídeo grande na janela)\n\
-                                         • T: Mini-Player PiP sem bordas (arrastável)\n\
-                                         • Roda do mouse no vídeo: Volume | M: Mudo\n\
-                                         • Ctrl+F: Busca Global | Ctrl+1..6: Abas\n\
-                                         • F12: Captura de Tela | Arraste .srt/.m3u na janela",
-                                    )
-                                    .size(12.0)
-                                    .color(pal.text_muted),
-                                )
-                                .wrap(),
-                            );
+                                });
                         }
                     });
             },
@@ -880,7 +1244,8 @@ pub fn render_live_3zone(app: &mut WelingtonIptvApp, ui: &mut Ui, pal: ThemePale
         app.reload_catalog_lists();
     }
     if let Some(ch) = fullscreen_ch {
-        app.play_live_channel(ch, true);
+        app.play_live_channel(ch, false);
+        app.open_player_view(ui.ctx(), true);
     } else if let Some(ch) = preview_ch {
         app.play_live_channel(ch, false);
     }
@@ -923,15 +1288,15 @@ pub fn render_poster_catalog(
     let total_w = ui.available_width();
     let total_h = ui.available_height();
     let cat_w = if app.config.data.settings.categories_collapsed {
-        32.0
+        36.0
     } else {
         app.config
             .data
             .settings
             .cat_panel_width
-            .clamp(175.0, (total_w * 0.25).max(200.0))
+            .clamp(185.0, (total_w * 0.26).max(210.0))
     };
-    let right_w = (total_w - cat_w - 16.0).max(280.0);
+    let right_w = (total_w - cat_w - 14.0).max(280.0);
 
     let mut select_cat: Option<String> = None;
     let mut toggle_pin: Option<String> = None;
@@ -940,88 +1305,131 @@ pub fn render_poster_catalog(
     let mut remove_continue: Option<(String, StreamType)> = None;
 
     ui.horizontal_top(|ui| {
-        // Categories column
+        // Sleek Desktop Categories sidebar
         ui.allocate_ui_with_layout(
             Vec2::new(cat_w, total_h),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 if app.config.data.settings.categories_collapsed {
-                    if ui
-                        .add_sized(Vec2::new(28.0, 28.0), egui::Button::new("▶"))
-                        .on_hover_text("Expandir categorias")
-                        .clicked()
-                    {
-                        app.config.data.settings.categories_collapsed = false;
-                        app.config.save();
-                    }
-                } else {
-                    ui.horizontal(|ui| {
-                        if ui.small_button("◀").on_hover_text("Recolher categorias").clicked() {
-                            app.config.data.settings.categories_collapsed = true;
-                            app.config.save();
-                        }
-                        ui.label(RichText::new("CATEGORIAS").strong().size(11.5).color(pal.text_muted));
-                    });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.cat_filter_query)
-                            .desired_width(cat_w - 8.0)
-                            .hint_text("Filtrar categoria..."),
-                    );
-                    ui.add_space(4.0);
-                    let cat_q = normalize_search_text(&app.cat_filter_query);
-
-                    let cats = if stream_type == StreamType::Vod {
-                        &app.vod_categories
-                    } else {
-                        &app.series_categories
-                    };
-                    let active_cat = if stream_type == StreamType::Vod {
-                        &app.selected_vod_cat
-                    } else {
-                        &app.selected_series_cat
-                    };
-                    egui::ScrollArea::vertical()
-                        .id_salt(("cats_scroll", stream_type.as_str()))
-                        .auto_shrink([false, false])
+                    egui::Frame::none()
+                        .fill(pal.bg_panel)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(egui::Margin::symmetric(3.0, 6.0))
                         .show(ui, |ui| {
-                            if cat_q.is_empty() {
-                                if ui.selectable_label(active_cat == "ALL", "Todas as Categorias").clicked() {
-                                    select_cat = Some("ALL".to_string());
-                                }
-                                ui.separator();
+                            if ui
+                                .add_sized(Vec2::new(28.0, 28.0), egui::Button::new("▶"))
+                                .on_hover_text("Expandir categorias")
+                                .clicked()
+                            {
+                                app.config.data.settings.categories_collapsed = false;
+                                app.config.save();
                             }
-                            for cat in cats {
-                                if !cat_q.is_empty() && !normalize_search_text(&cat.name).contains(&cat_q) {
-                                    continue;
+                        });
+                } else {
+                    egui::Frame::none()
+                        .fill(pal.bg_panel)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            ui.set_min_height((total_h - 18.0).max(120.0));
+                            let inner_cat_w = (cat_w - 18.0).max(140.0);
+                            ui.set_width(inner_cat_w);
+
+                            ui.horizontal(|ui| {
+                                if ui.small_button("◀").on_hover_text("Recolher categorias").clicked() {
+                                    app.config.data.settings.categories_collapsed = true;
+                                    app.config.save();
                                 }
-                                let prefix = if cat.is_pinned { "★ " } else { "" };
-                                let resp = ui.selectable_label(
-                                    active_cat == &cat.id,
-                                    format!("{prefix}{} ({})", cat.name, cat.item_count),
+                                ui.label(
+                                    RichText::new("CATEGORIAS")
+                                        .strong()
+                                        .size(11.0)
+                                        .color(pal.text_muted),
                                 );
-                                if resp.clicked() {
-                                    select_cat = Some(cat.id.clone());
-                                }
-                                resp.context_menu(|ui| {
-                                    if ui
-                                        .button(if cat.is_pinned { "Desafixar" } else { "Fixar no topo" })
+                            });
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.cat_filter_query)
+                                    .desired_width(inner_cat_w)
+                                    .hint_text("Filtrar categoria..."),
+                            );
+                            ui.add_space(6.0);
+                            let cat_q = normalize_search_text(&app.cat_filter_query);
+
+                            let cats = if stream_type == StreamType::Vod {
+                                &app.vod_categories
+                            } else {
+                                &app.series_categories
+                            };
+                            let active_cat = if stream_type == StreamType::Vod {
+                                &app.selected_vod_cat
+                            } else {
+                                &app.selected_series_cat
+                            };
+                            egui::ScrollArea::vertical()
+                                .id_salt(("cats_scroll", stream_type.as_str()))
+                                .max_height((total_h - 92.0).max(120.0))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if cat_q.is_empty() {
+                                        if sidebar_category_row(
+                                            ui,
+                                            (stream_type.as_str(), "ALL"),
+                                            "Todas as Categorias",
+                                            None,
+                                            active_cat == "ALL",
+                                            pal,
+                                        )
                                         .clicked()
-                                    {
-                                        toggle_pin = Some(cat.id.clone());
-                                        ui.close_menu();
+                                        {
+                                            select_cat = Some("ALL".to_string());
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.separator();
+                                        ui.add_space(4.0);
                                     }
-                                    if ui.button("Ocultar").clicked() {
-                                        toggle_hide = Some(cat.id.clone());
-                                        ui.close_menu();
+                                    for cat in cats {
+                                        if !cat_q.is_empty()
+                                            && !normalize_search_text(&cat.name).contains(&cat_q)
+                                        {
+                                            continue;
+                                        }
+                                        let prefix = if cat.is_pinned { "★ " } else { "" };
+                                        let label = format!("{prefix}{}", cat.name);
+                                        let resp = sidebar_category_row(
+                                            ui,
+                                            (stream_type.as_str(), &cat.id),
+                                            &label,
+                                            Some(cat.item_count),
+                                            active_cat == &cat.id,
+                                            pal,
+                                        );
+                                        if resp.clicked() {
+                                            select_cat = Some(cat.id.clone());
+                                        }
+                                        resp.context_menu(|ui| {
+                                            if ui
+                                                .button(if cat.is_pinned { "Desafixar" } else { "Fixar no topo" })
+                                                .clicked()
+                                            {
+                                                toggle_pin = Some(cat.id.clone());
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Ocultar").clicked() {
+                                                toggle_hide = Some(cat.id.clone());
+                                                ui.close_menu();
+                                            }
+                                        });
                                     }
                                 });
-                            }
                         });
                 }
             },
         );
 
-        ui.separator();
+        ui.add_space(8.0);
 
         // Main right pane with EXACT allocated dimensions so clicks & scrolling never drift!
         ui.allocate_ui_with_layout(

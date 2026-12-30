@@ -449,3 +449,15 @@ fn sqlite_mark_episodes_watched_batch() {
     assert_eq!(watched.len(), 3);
 }
 
+#[test]
+fn short_codec_label_compacts_verbose_mpv_strings() {
+    use crate::ui::theme::short_codec_label;
+
+    assert_eq!(short_codec_label("H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10"), "H.264");
+    assert_eq!(short_codec_label("HEVC (High Efficiency Video Coding)"), "HEVC");
+    assert_eq!(short_codec_label("av1"), "AV1");
+    assert_eq!(short_codec_label("vp9"), "VP9");
+    assert_eq!(short_codec_label(""), "");
+}
+
+
